@@ -5,9 +5,15 @@ reconstruct the per-tag symbol tree from a PLC's EXPLORE type-info response.
 """
 
 import importlib.util
+import math
 import struct
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from s7commplus import typeinfo as ti
 from s7commplus.protocol import DataType
@@ -18,6 +24,34 @@ _alltypes_std_spec = importlib.util.spec_from_file_location("s7_1500_db_alltypes
 assert _alltypes_std_spec is not None and _alltypes_std_spec.loader is not None
 alltypes_std = importlib.util.module_from_spec(_alltypes_std_spec)
 _alltypes_std_spec.loader.exec_module(alltypes_std)
+
+
+def _assert_tree_matches_flat_list(roots: list["ti.Node"], type_objects: list["ti.PObject"]) -> None:
+    """SymbolTree gives build_flat_list's entries: by name, in order, and in number."""
+    flat = ti.build_flat_list(roots)
+    tree = ti.SymbolTree(roots, type_objects)
+    first: dict[str, ti.VarInfo] = {}
+    for info in flat:
+        first.setdefault(info.name, info)  # resolve() finds the first of two tags with one name
+    assert [tree.resolve(info.name) for info in flat] == [first[info.name] for info in flat]
+    assert list(tree.iter_leaves()) == flat
+    assert tree.count() == len(flat)
+
+
+@pytest.fixture(autouse=True)
+def every_built_tree_resolves_by_name(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """After each test, check SymbolTree against every tree the test built with build_tree()."""
+    built: list[tuple[list[ti.Node], list[ti.PObject]]] = []
+    build_tree = ti.build_tree
+
+    def recording_build_tree(root_nodes: list[ti.Node], type_objects: list[ti.PObject]) -> None:
+        built.append((root_nodes, type_objects))
+        build_tree(root_nodes, type_objects)
+
+    monkeypatch.setattr(ti, "build_tree", recording_build_tree)
+    yield
+    for roots, type_objects in built:
+        _assert_tree_matches_flat_list(roots, type_objects)
 
 
 def _vartype_list_bytes(*elements: bytes) -> bytes:
@@ -1090,3 +1124,293 @@ class TestCapturedStandardBools:
             name: (infos[name].opt_address, infos[name].opt_bitoffset, infos[name].nonopt_address, infos[name].nonopt_bitoffset)
             for name in (f"bool{bit}" for bit in range(8))
         } == {f"bool{bit}": (36, bit, 36, bit) for bit in range(8)}
+
+
+def _array(count: int, lower: int = 0, **fields: Any) -> "ti.OffsetInfo":
+    fields.setdefault("code", 10)
+    return ti.OffsetInfo(array_lower_bound=lower, array_element_count=count, is_1dim=True, **fields)
+
+
+def _mdim(counts: list[int], lowers: list[int], **fields: Any) -> "ti.OffsetInfo":
+    return ti.OffsetInfo(
+        code=11,
+        array_element_count=math.prod(counts),
+        mdim_element_count=counts + [0] * (6 - len(counts)),
+        mdim_lower_bounds=lowers + [0] * (6 - len(lowers)),
+        is_mdim=True,
+        **fields,
+    )
+
+
+def _struct(relation_id: int, **fields: Any) -> "ti.OffsetInfo":
+    fields.setdefault("code", 12)
+    return ti.OffsetInfo(relation_id=relation_id, has_relation=True, **fields)
+
+
+def _type(relation_id: int, members: dict[str, "ti.VartypeListElement"], size: int = 0) -> "ti.PObject":
+    return ti.PObject(
+        relation_id=relation_id,
+        attributes={1502: struct.pack(">I", size)} if size else {},
+        vartype_list=list(members.values()),
+        varname_list=list(members),
+    )
+
+
+def _program() -> tuple[list["ti.Node"], list["ti.PObject"]]:
+    """A synthetic DB: a scalar, 1-dim and 2-dim arrays, a Bool matrix, an array of structs, nesting and a dotted name."""
+    sdt = ti.Softdatatype
+    motor = _type(
+        0x300,
+        {
+            "On": _vte(1, sdt.BOOL, ti.OffsetInfo(code=1)),
+            "Rpm": _vte(2, sdt.REAL, ti.OffsetInfo(code=1, opt_addr=4, nonopt_addr=4)),
+        },
+        size=8,
+    )
+    cell = _type(
+        0x400,
+        {
+            "Motor": _vte(1, sdt.STRUCT, _struct(0x300, code=5, opt_addr=2, nonopt_addr=2)),
+            "Count": _vte(2, sdt.DINT, ti.OffsetInfo(code=1, opt_addr=10, nonopt_addr=10)),
+        },
+    )
+    prog = _type(
+        0x100,
+        {
+            "Speed": _vte(0xA, sdt.INT, ti.OffsetInfo(code=8)),
+            "Line": _vte(0xB, sdt.REAL, _array(10, lower=1, opt_addr=4, nonopt_addr=4), symbol_crc=0x1234),
+            "Grid": _vte(0xC, sdt.INT, _mdim([4, 3], [1, 0], opt_addr=44, nonopt_addr=44)),
+            "Bits": _vte(0xD, sdt.BOOL, _mdim([3, 2], [0, 0], opt_addr=70, nonopt_addr=70)),
+            "Motors": _vte(
+                0xE,
+                sdt.STRUCT,
+                ti.OffsetInfo(code=13, opt_addr=80, nonopt_addr=80, array_element_count=4, opt_struct_size=8, relation_id=0x300),
+            ),
+            "a.b": _vte(0xF, sdt.INT, ti.OffsetInfo(code=8, opt_addr=120, nonopt_addr=120)),
+            "Cell": _vte(0x10, sdt.STRUCT, _struct(0x400, opt_addr=130, nonopt_addr=130)),
+        },
+    )
+    prog.vartype_list[4].offset_info.has_relation = prog.vartype_list[4].offset_info.is_1dim = True
+    roots = [_root("Prog", 0x8A0E0001, 0x100)]
+    roots += [_root(name, access_rid, ti_rid) for name, access_rid, ti_rid in ti.PROCESS_AREAS]
+    marea = _type(ti.PROCESS_AREAS[2][2], {"Flag": _vte(0x1, sdt.BYTE, ti.OffsetInfo(code=8, opt_addr=3, nonopt_addr=3))})
+    return roots, [prog, motor, cell, marea]
+
+
+class TestSymbolTree:
+    def tree(self) -> "ti.SymbolTree":
+        return ti.SymbolTree(*_program())
+
+    def test_matches_the_flat_list(self) -> None:
+        roots, type_objects = _program()
+        ti.build_tree(roots, type_objects)
+        assert len(ti.build_flat_list(roots)) == 42
+        _assert_tree_matches_flat_list(roots, type_objects)
+
+    def test_one_dim_element(self) -> None:
+        assert self.tree().resolve("Prog.Line[10]") == ti.VarInfo(
+            name="Prog.Line[10]",
+            access_sequence="8A0E0001.B.9",
+            softdatatype=int(ti.Softdatatype.REAL),
+            opt_address=40,
+            nonopt_address=40,
+            symbol_crc=0x1234,
+            array_dimensions=((1, 10),),
+        )
+
+    def test_multi_dim_element_is_named_slowest_axis_first(self) -> None:
+        info = self.tree().resolve("Prog.Grid[2,4]")  # axis 0 counts 4 from 1 and steps fastest: position 2 * 4 + 3
+        assert (info.access_sequence, info.opt_address, info.array_dimensions) == ("8A0E0001.C.B", 66, ((1, 4), (0, 3)))
+
+    def test_bool_matrix_rows_pad_to_a_byte(self) -> None:
+        tree = self.tree()
+        info = tree.resolve("Prog.Bits[1,0]")  # position 3 starts row 1: access id 8, standard-access bit 8
+        assert (info.access_sequence, info.nonopt_address, info.nonopt_bitoffset) == ("8A0E0001.D.8", 71, 0)
+        info = tree.resolve("Prog.Bits[0,2]")
+        assert (info.access_sequence, info.nonopt_address, info.nonopt_bitoffset) == ("8A0E0001.D.2", 70, 2)
+
+    def test_struct_array_element(self) -> None:
+        info = self.tree().resolve("Prog.Motors[3].Rpm")
+        assert (info.access_sequence, info.opt_address, info.nonopt_address) == ("8A0E0001.E.3.1.2", 108, 108)
+        assert info.array_dimensions == ((0, 4),)
+
+    def test_nested_structs(self) -> None:
+        info = self.tree().resolve("Prog.Cell.Motor.Rpm")
+        assert (info.access_sequence, info.opt_address, info.nonopt_address) == ("8A0E0001.10.1.2", 136, 136)
+
+    def test_member_name_holding_a_dot(self) -> None:
+        assert self.tree().resolve("Prog.a.b").access_sequence == "8A0E0001.F"
+
+    def test_process_area_root(self) -> None:
+        assert self.tree().resolve("MArea.Flag").access_sequence == f"{ti.PROCESS_AREAS[2][1]:X}.1"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "Prog.Line[0]",
+            "Prog.Line[11]",
+            "Prog.Line[01]",
+            "Prog.Grid[3,1]",
+            "Prog.Grid[0,0]",
+            "Prog.Grid[1]",
+            "Prog.Motors[4].On",
+        ],
+    )
+    def test_index_out_of_range(self, path: str) -> None:
+        with pytest.raises(KeyError):
+            self.tree().resolve(path)
+
+    @pytest.mark.parametrize(
+        "path", ["Prog.Nope", "Prog.Speed.x", "Prog.Speed[0]", "Prog.a", "Other.Speed", "Prog", "Prog.Cell", "Prog.Line", ""]
+    )
+    def test_unknown_member_or_not_a_tag(self, path: str) -> None:
+        with pytest.raises(KeyError):
+            self.tree().resolve(path)
+
+    def test_children_list_one_level_with_an_array_as_one_node(self) -> None:
+        tree = self.tree()
+        line = ti.SymbolNode("Prog.Line", int(ti.Softdatatype.REAL), ((1, 10),), True)
+        assert tree.children("Prog")[1] == line
+        assert [node.name for node in tree.children("Prog")] == [
+            "Prog.Speed",
+            "Prog.Line",
+            "Prog.Grid",
+            "Prog.Bits",
+            "Prog.Motors",
+            "Prog.a.b",
+            "Prog.Cell",
+        ]
+        assert tree.children("Prog.Motors[2]") == [
+            ti.SymbolNode("Prog.Motors[2].On", int(ti.Softdatatype.BOOL), (), False),
+            ti.SymbolNode("Prog.Motors[2].Rpm", int(ti.Softdatatype.REAL), (), False),
+        ]
+        assert [(node.name, node.has_children) for node in tree.children("")][:4] == [
+            ("Prog", True),
+            ("IArea", False),
+            ("QArea", False),
+            ("MArea", True),
+        ]
+        assert tree.children("Prog.Speed") == []
+        with pytest.raises(ValueError, match="array"):
+            tree.children("Prog.Line")
+        with pytest.raises(KeyError):
+            tree.children("Prog.Nope")
+
+    def test_count(self) -> None:
+        tree = self.tree()
+        assert tree.count() == 42
+        assert {
+            path: tree.count(path) for path in ["Prog", "Prog.Line", "Prog.Grid", "Prog.Motors", "Prog.Cell", "Prog.Speed"]
+        } == {
+            "Prog": 41,
+            "Prog.Line": 10,
+            "Prog.Grid": 12,
+            "Prog.Motors": 8,
+            "Prog.Cell": 3,
+            "Prog.Speed": 1,
+        }
+        assert tree.count("IArea") == 0
+
+    def test_iter_leaves_below_a_path(self) -> None:
+        assert [info.name for info in self.tree().iter_leaves("Prog.Motors[1]")] == ["Prog.Motors[1].On", "Prog.Motors[1].Rpm"]
+
+
+class TestSymbolTreeBound:
+    """A million array elements resolve and count without a node per element."""
+
+    def test_a_million_elements_and_an_array_of_structs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sdt = ti.Softdatatype
+        batch = _type(
+            0x500,
+            {"Samples": _vte(1, sdt.REAL, _array(1000, code=3)), "Id": _vte(2, sdt.INT, ti.OffsetInfo(code=1, opt_addr=4000))},
+            size=4002,
+        )
+        batches = ti.OffsetInfo(
+            code=13, opt_addr=8, array_lower_bound=1, array_element_count=1000, opt_struct_size=4002, relation_id=0x500
+        )
+        batches.has_relation = batches.is_1dim = True
+        big = _type(0x100, {"Values": _vte(1, sdt.REAL, _array(1_000_000)), "Batches": _vte(2, sdt.STRUCT, batches)})
+        tree = ti.SymbolTree([_root("Big", 0x8A0E0002, 0x100)], [big, batch])
+
+        made: list[None] = []
+
+        class CountingNode(ti.Node):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                made.append(None)
+                super().__init__(*args, **kwargs)
+
+        monkeypatch.setattr(ti, "Node", CountingNode)
+        assert tree.count("Big.Values") == 1_000_000
+        assert tree.count() == 1_000_000 + 1000 * 1001
+        values = tree.resolve("Big.Values[999999]")
+        assert (values.access_sequence, values.opt_address) == ("8A0E0002.1.F423F", 3_999_996)
+        sample = tree.resolve("Big.Batches[1000].Samples[999]")
+        assert (sample.access_sequence, sample.opt_address) == ("8A0E0002.2.3E7.1.1.3E7", 8 + 999 * 4002 + 999 * 4)
+        assert len(made) < 50
+
+
+_LEAF_TYPES = [int(code) for code in ti.Softdatatype if code in (0, 1, 3, 4, 5, 8, 17, 19, 61, 62, 67)] + [0x7F]
+_NAMES = ["a", "b", "a.b", "b[0]", "x]", "", "ä"]
+
+
+@st.composite
+def _type_graphs(draw: st.DrawFn) -> tuple[list["ti.Node"], list["ti.PObject"]]:
+    """A random program: types whose members are scalars, structs, arrays and arrays of structs of later types.
+
+    A member points only at a later type or at a missing one, so the graph has no cycle.
+    """
+    rids = [0x91000000 + i for i in range(draw(st.integers(1, 4)))]
+    small = st.integers(0, 40)
+    type_objects = []
+    for t, rid in enumerate(rids):
+        vtes = []
+        for _ in range(draw(st.integers(0, 4))):
+            kind = draw(st.sampled_from(["scalar", "struct", "array", "mdim"]))
+            oi = ti.OffsetInfo(code=draw(st.integers(1, 14)), opt_addr=draw(small), nonopt_addr=draw(small))
+            oi.unspecified1 = draw(st.integers(0, 4))
+            if kind == "struct" or (kind != "scalar" and draw(st.booleans())):
+                oi.has_relation = True
+                oi.relation_id = draw(st.sampled_from([*rids[t + 1 :], 0x9DEAD]))
+                oi.opt_struct_size = draw(st.integers(0, 12))
+            if kind == "array":
+                oi.is_1dim = True
+                oi.array_lower_bound = draw(st.integers(-3, 3))
+                oi.array_element_count = draw(st.integers(0, 4))
+            elif kind == "mdim":
+                counts = draw(st.lists(st.integers(1, 3), min_size=1, max_size=3))
+                oi.is_mdim = True
+                oi.array_element_count = math.prod(counts)
+                oi.mdim_element_count = counts + [0] * (6 - len(counts))
+                oi.mdim_lower_bounds = [draw(st.integers(-2, 2)) for _ in range(6)]
+            vtes.append(
+                ti.VartypeListElement(
+                    lid=draw(st.integers(1, 30)),
+                    symbol_crc=draw(st.integers(0, 0xFFFFFFFF)),
+                    softdatatype=draw(st.sampled_from(_LEAF_TYPES)),
+                    attribute_flags=draw(st.integers(0, 0xFFFF)),
+                    bitoffsetinfo_flags=draw(st.integers(0, 0xFF)),
+                    offset_info=oi,
+                )
+            )
+        names = [draw(st.sampled_from(_NAMES)) for _ in vtes[: len(vtes) - draw(st.integers(0, min(1, len(vtes))))]]
+        size = draw(st.integers(0, 16))
+        type_objects.append(
+            ti.PObject(relation_id=rid, attributes={1502: struct.pack(">I", size)}, vartype_list=vtes, varname_list=names)
+        )
+    roots = [
+        _root(
+            draw(st.sampled_from(["DB1", "DB1.a", "DB2"])),
+            draw(st.integers(1, 0xFFFFFFFF)),
+            draw(st.sampled_from([*rids, 0x9BEEF])),
+        )
+        for _ in range(draw(st.integers(1, 3)))
+    ]
+    return roots, type_objects
+
+
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(_type_graphs())
+def test_a_random_program_resolves_every_tag_by_name(graph: tuple[list["ti.Node"], list["ti.PObject"]]) -> None:
+    roots, type_objects = graph
+    ti.build_tree(roots, type_objects)
+    _assert_tree_matches_flat_list(roots, type_objects)
