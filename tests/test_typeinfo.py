@@ -18,40 +18,13 @@ from hypothesis import strategies as st
 from s7commplus import typeinfo as ti
 from s7commplus.protocol import DataType
 from s7commplus.vlq import encode_uint32_vlq
+from tests.symbol_tree_check import assert_tree_matches_flat_list
 
 _ALLTYPES_STD = Path(__file__).parent / "fixtures" / "s7_1500_db_alltypes_std.py"
 _alltypes_std_spec = importlib.util.spec_from_file_location("s7_1500_db_alltypes_std", _ALLTYPES_STD)
 assert _alltypes_std_spec is not None and _alltypes_std_spec.loader is not None
 alltypes_std = importlib.util.module_from_spec(_alltypes_std_spec)
 _alltypes_std_spec.loader.exec_module(alltypes_std)
-
-
-def _assert_tree_matches_flat_list(roots: list["ti.Node"], type_objects: list["ti.PObject"]) -> None:
-    """SymbolTree gives build_flat_list's entries: by name, in order, and in number."""
-    flat = ti.build_flat_list(roots)
-    tree = ti.SymbolTree(roots, type_objects)
-    first: dict[str, ti.VarInfo] = {}
-    for info in flat:
-        first.setdefault(info.name, info)  # resolve() finds the first of two tags with one name
-    assert [tree.resolve(info.name) for info in flat] == [first[info.name] for info in flat]
-    assert list(tree.iter_leaves()) == flat
-    assert tree.count() == len(flat)
-
-
-@pytest.fixture(autouse=True)
-def every_built_tree_resolves_by_name(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """After each test, check SymbolTree against every tree the test built with build_tree()."""
-    built: list[tuple[list[ti.Node], list[ti.PObject]]] = []
-    build_tree = ti.build_tree
-
-    def recording_build_tree(root_nodes: list[ti.Node], type_objects: list[ti.PObject]) -> None:
-        built.append((root_nodes, type_objects))
-        build_tree(root_nodes, type_objects)
-
-    monkeypatch.setattr(ti, "build_tree", recording_build_tree)
-    yield
-    for roots, type_objects in built:
-        _assert_tree_matches_flat_list(roots, type_objects)
 
 
 def _vartype_list_bytes(*elements: bytes) -> bytes:
@@ -1205,7 +1178,7 @@ class TestSymbolTree:
         roots, type_objects = _program()
         ti.build_tree(roots, type_objects)
         assert len(ti.build_flat_list(roots)) == 42
-        _assert_tree_matches_flat_list(roots, type_objects)
+        assert_tree_matches_flat_list(roots, type_objects)
 
     def test_one_dim_element(self) -> None:
         assert self.tree().resolve("Prog.Line[10]") == ti.VarInfo(
@@ -1413,4 +1386,4 @@ def _type_graphs(draw: st.DrawFn) -> tuple[list["ti.Node"], list["ti.PObject"]]:
 def test_a_random_program_resolves_every_tag_by_name(graph: tuple[list["ti.Node"], list["ti.PObject"]]) -> None:
     roots, type_objects = graph
     ti.build_tree(roots, type_objects)
-    _assert_tree_matches_flat_list(roots, type_objects)
+    assert_tree_matches_flat_list(roots, type_objects)
