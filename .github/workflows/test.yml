@@ -22,7 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         # Oldest and newest supported GitHub-hosted image per platform.
-        os: [ubuntu-22.04, ubuntu-26.04, macos-15, macos-26, windows-2022, windows-2025]
+        # The account runs at most five macOS jobs at once: pushes to master skip macOS, which the pull request already ran.
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-22.04", "ubuntu-26.04", "windows-2022", "windows-2025"]') || fromJSON('["ubuntu-22.04", "ubuntu-26.04", "macos-15", "macos-26", "windows-2022", "windows-2025"]') }}
         python-version: ["3.11", "3.14"]
         # GitHub runs few macOS jobs at a time, so each macOS image tests one
         # Python: the oldest image the oldest Python, the newest the newest.
