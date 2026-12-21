@@ -13,6 +13,7 @@ datatype and the optimized / non-optimized byte (and bit) offsets.
 from __future__ import annotations
 
 import struct
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -768,21 +769,23 @@ def _tcom_size(obj: PObject | None) -> int:
     return int(struct.unpack_from(">I", raw, 0)[0])
 
 
-def _find_type_object(objects: list[PObject], relation_id: int) -> PObject | None:
-    for obj in objects:
-        if obj.relation_id == relation_id:
-            return obj
-    return None
+def _index_type_objects(type_objects: Iterable[PObject]) -> dict[int, PObject]:
+    """Map each relation id to its type object. The first object with an id wins, as a linear scan would find it."""
+    index: dict[int, PObject] = {}
+    for obj in type_objects:
+        index.setdefault(obj.relation_id, obj)
+    return index
 
 
 def build_tree(root_nodes: list[Node], type_objects: list[PObject]) -> None:
     """Expand each ROOT node against the matching type object (in place)."""
+    index = _index_type_objects(type_objects)
     for node in root_nodes:
         if node.node_type != NodeType.ROOT:
             continue
-        obj = _find_type_object(type_objects, node.relation_id)
+        obj = index.get(node.relation_id)
         if obj is not None:
-            _add_subnodes(node, obj, type_objects)
+            _add_subnodes(node, obj, index)
 
 
 def _nonopt_element_offset(vte: VartypeListElement, access_id: int, elem_off: int) -> tuple[int, int]:
@@ -792,7 +795,7 @@ def _nonopt_element_offset(vte: VartypeListElement, access_id: int, elem_off: in
     return elem_off, 0
 
 
-def _add_subnodes(node: Node, obj: PObject, objects: list[PObject]) -> None:
+def _add_subnodes(node: Node, obj: PObject, index: dict[int, PObject]) -> None:
     for i, vte in enumerate(obj.vartype_list):
         name = obj.varname_list[i] if i < len(obj.varname_list) else ""
         subnode = Node(
@@ -809,7 +812,7 @@ def _add_subnodes(node: Node, obj: PObject, objects: list[PObject]) -> None:
             for elem in range(oi.array_element_count):
                 label = f"[{elem + oi.array_lower_bound}]"
                 if oi.has_relation:
-                    struct_type = _find_type_object(objects, oi.relation_id)
+                    struct_type = index.get(oi.relation_id)
                     stride = _tcom_size(struct_type)
                     arr_node = Node(
                         node_type=NodeType.STRUCT_ARRAY,
@@ -823,7 +826,7 @@ def _add_subnodes(node: Node, obj: PObject, objects: list[PObject]) -> None:
                     )
                     subnode.children.append(arr_node)
                     if struct_type is not None:
-                        _add_subnodes(arr_node, struct_type, objects)
+                        _add_subnodes(arr_node, struct_type, index)
                 else:
                     # TODO: for an Array of String inside a struct or UDT (offset-info type 3),
                     # the two u16 fields may be swapped as they are for type 2; no capture shows it yet.
@@ -842,20 +845,20 @@ def _add_subnodes(node: Node, obj: PObject, objects: list[PObject]) -> None:
                     subnode.children.append(arr_node)
 
         elif oi.is_mdim:
-            _add_mdim_subnodes(subnode, vte, oi, objects)
+            _add_mdim_subnodes(subnode, vte, oi, index)
 
         elif oi.has_relation:
-            struct_type = _find_type_object(objects, oi.relation_id)
+            struct_type = index.get(oi.relation_id)
             if struct_type is not None:
-                _add_subnodes(subnode, struct_type, objects)
+                _add_subnodes(subnode, struct_type, index)
         # else: scalar leaf, no children.
 
 
-def _add_mdim_subnodes(subnode: Node, vte: VartypeListElement, oi: OffsetInfo, objects: list[PObject]) -> None:
+def _add_mdim_subnodes(subnode: Node, vte: VartypeListElement, oi: OffsetInfo, index: dict[int, PObject]) -> None:
     counts = oi.mdim_element_count
     lowers = oi.mdim_lower_bounds
     actdimensions = sum(1 for c in counts if c > 0)
-    struct_type = _find_type_object(objects, oi.relation_id) if oi.has_relation else None
+    struct_type = index.get(oi.relation_id) if oi.has_relation else None
     stride = _tcom_size(struct_type) if oi.has_relation else datatype_size(vte.softdatatype, string_len=oi.unspecified1)
 
     xx = [0] * 6
@@ -879,7 +882,7 @@ def _add_mdim_subnodes(subnode: Node, vte: VartypeListElement, oi: OffsetInfo, o
             )
             subnode.children.append(arr_node)
             if struct_type is not None:
-                _add_subnodes(arr_node, struct_type, objects)
+                _add_subnodes(arr_node, struct_type, index)
         else:
             nonopt_off, nonopt_bit = _nonopt_element_offset(vte, arr_id, elem_off)
             arr_node = Node(

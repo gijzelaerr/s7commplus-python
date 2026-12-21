@@ -6,6 +6,7 @@ reconstruct the per-tag symbol tree from a PLC's EXPLORE type-info response.
 
 import importlib.util
 import struct
+from collections.abc import Iterator
 from pathlib import Path
 
 from s7commplus import typeinfo as ti
@@ -487,6 +488,39 @@ class TestTreeBuilder:
         assert [v.access_sequence for v in infos] == ["8A0E0001.7.0.1.2", "8A0E0001.7.1.1.2"]
         assert [v.opt_address for v in infos] == [0, 8]  # element stride 8
         assert all(v.array_dimensions == ((0, 2),) for v in infos)
+
+    def test_the_type_list_is_scanned_once_for_an_array_of_structs(self) -> None:
+        class CountingList(list[ti.PObject]):
+            scans = 0
+
+            def __iter__(self) -> Iterator[ti.PObject]:
+                CountingList.scans += 1
+                return super().__iter__()
+
+        oi = ti.OffsetInfo(
+            code=13, array_element_count=500, opt_struct_size=4, relation_id=0x300, has_relation=True, is_1dim=True
+        )
+        outer = ti.PObject(relation_id=0x100, vartype_list=[_vte(7, ti.Softdatatype.STRUCT, oi)], varname_list=["Items"])
+        item = ti.PObject(
+            relation_id=0x300,
+            attributes={1502: struct.pack(">I", 4)},
+            vartype_list=[_vte(2, ti.Softdatatype.REAL, ti.OffsetInfo(code=8))],
+            varname_list=["X"],
+        )
+        root = _root("DB1", 0x8A0E0001, 0x100)
+        ti.build_tree([root], CountingList([outer, item]))
+        assert len(ti.build_flat_list([root])) == 500
+        assert CountingList.scans == 1
+
+    def test_the_first_type_object_with_a_relation_id_wins(self) -> None:
+        def type_obj(name: str) -> ti.PObject:
+            return ti.PObject(
+                relation_id=0x100, vartype_list=[_vte(10, ti.Softdatatype.INT, ti.OffsetInfo(code=8))], varname_list=[name]
+            )
+
+        root = _root("DB1", 0x8A0E0001, 0x100)
+        ti.build_tree([root], [type_obj("First"), type_obj("Second")])
+        assert [v.name for v in ti.build_flat_list([root])] == ["DB1.First"]
 
 
 class TestMDimArrays:
