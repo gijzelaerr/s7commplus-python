@@ -3,10 +3,14 @@
 import os
 import socket
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from s7commplus import typeinfo as ti
+from tests.symbol_tree_check import assert_tree_matches_flat_list
 
 from tests.real_plc.reporting import RealPLCReport, report_metadata
 from tests.real_plc.support import PASSWORD_ENV, USERNAME_ENV
@@ -262,3 +266,21 @@ def plc_db_read(request: pytest.FixtureRequest) -> int:
 def plc_db_write(request: pytest.FixtureRequest) -> int:
     """Get read-write DB number from command line."""
     return int(request.config.getoption("--plc-db-write"))
+
+
+# SymbolTree must agree with build_flat_list on every tree that any test builds: the type-info
+# tests, the register tests and the emulator browse tests alike.
+@pytest.fixture(autouse=True)
+def every_built_tree_resolves_by_name(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """After each test, check SymbolTree against every tree the test built with build_tree()."""
+    built: list[tuple[list[ti.Node], list[ti.PObject]]] = []
+    build_tree = ti.build_tree
+
+    def recording_build_tree(root_nodes: list[ti.Node], type_objects: list[ti.PObject]) -> None:
+        built.append((root_nodes, type_objects))
+        build_tree(root_nodes, type_objects)
+
+    monkeypatch.setattr(ti, "build_tree", recording_build_tree)
+    yield
+    for roots, type_objects in built:
+        assert_tree_matches_flat_list(roots, type_objects)

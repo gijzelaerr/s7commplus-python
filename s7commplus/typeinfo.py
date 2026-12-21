@@ -12,10 +12,12 @@ datatype and the optimized / non-optimized byte (and bit) offsets.
 
 from __future__ import annotations
 
+import itertools
 import struct
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import IntEnum
+from typing import NamedTuple
 
 from .codec import decode_pvalue_to_bytes
 from .protocol import DataType  # noqa: F401  (re-exported convenience for callers)
@@ -778,14 +780,73 @@ def _index_type_objects(type_objects: Iterable[PObject]) -> dict[int, PObject]:
 
 
 def build_tree(root_nodes: list[Node], type_objects: list[PObject]) -> None:
-    """Expand each ROOT node against the matching type object (in place)."""
+    """Expand each ROOT node against the matching type object (in place).
+
+    This makes a node for every array element. :class:`SymbolTree` answers the same questions without them.
+    """
     index = _index_type_objects(type_objects)
     for node in root_nodes:
-        if node.node_type != NodeType.ROOT:
-            continue
-        obj = index.get(node.relation_id)
-        if obj is not None:
-            _add_subnodes(node, obj, index)
+        if node.node_type == NodeType.ROOT:
+            _expand(node, index)
+
+
+def _expand(node: Node, index: dict[int, PObject]) -> None:
+    for child in _children(node, index):
+        node.children.append(child)
+        _expand(child, index)
+
+
+# ---------------------------------------------------------------------------
+# 8. One step down the tree
+# ---------------------------------------------------------------------------
+# build_tree, build_flat_list and SymbolTree all step from a node to its children with
+# these functions, so the eager and the lazy walk cannot give different names or offsets.
+
+
+def _member_type(node: Node, index: dict[int, PObject]) -> PObject | None:
+    """The type object whose members are the children of ``node``, when its children are members."""
+    if node.node_type in (NodeType.ROOT, NodeType.STRUCT_ARRAY):
+        return index.get(node.relation_id)
+    if node.node_type == NodeType.ARRAY or node.vte is None:
+        return None
+    oi = node.vte.offset_info
+    if oi.is_1dim or oi.is_mdim or not oi.has_relation:
+        return None
+    return index.get(oi.relation_id)
+
+
+def _element_count(node: Node) -> int:
+    """The number of elements of an array member; 0 for any other node."""
+    if node.node_type not in (NodeType.UNDEFINED, NodeType.VAR) or node.vte is None:
+        return 0
+    oi = node.vte.offset_info
+    return max(oi.array_element_count, 0) if oi.is_1dim or oi.is_mdim else 0
+
+
+def _child_count(node: Node, index: dict[int, PObject]) -> int:
+    member_type = _member_type(node, index)
+    return len(member_type.vartype_list) if member_type is not None else _element_count(node)
+
+
+def _child(node: Node, position: int, index: dict[int, PObject]) -> Node:
+    """The child of ``node`` at ``position``, which must be below ``_child_count(node, index)``."""
+    member_type = _member_type(node, index)
+    if member_type is not None:
+        return _member_node(member_type, position)
+    assert node.vte is not None
+    if node.vte.offset_info.is_1dim:
+        return _element_1dim(node.vte, position, index)
+    return _element_mdim(node.vte, position, index)
+
+
+def _children(node: Node, index: dict[int, PObject]) -> Iterator[Node]:
+    return (_child(node, position, index) for position in range(_child_count(node, index)))
+
+
+def _member_node(obj: PObject, i: int) -> Node:
+    vte = obj.vartype_list[i]
+    name = obj.varname_list[i] if i < len(obj.varname_list) else ""
+    return Node(node_type=NodeType.UNDEFINED, name=name, access_id=vte.lid, softdatatype=vte.softdatatype, vte=vte)
 
 
 def _nonopt_element_offset(vte: VartypeListElement, access_id: int, elem_off: int) -> tuple[int, int]:
@@ -795,133 +856,239 @@ def _nonopt_element_offset(vte: VartypeListElement, access_id: int, elem_off: in
     return elem_off, 0
 
 
-def _add_subnodes(node: Node, obj: PObject, index: dict[int, PObject]) -> None:
-    for i, vte in enumerate(obj.vartype_list):
-        name = obj.varname_list[i] if i < len(obj.varname_list) else ""
-        subnode = Node(
-            node_type=NodeType.UNDEFINED,
-            name=name,
-            access_id=vte.lid,
+def _element_1dim(vte: VartypeListElement, elem: int, index: dict[int, PObject]) -> Node:
+    oi = vte.offset_info
+    label = f"[{elem + oi.array_lower_bound}]"
+    if oi.has_relation:
+        stride = _tcom_size(index.get(oi.relation_id))
+        return Node(
+            node_type=NodeType.STRUCT_ARRAY,
+            name=label,
+            access_id=elem,
             softdatatype=vte.softdatatype,
+            relation_id=oi.relation_id,
             vte=vte,
+            array_adr_offset_opt=elem * oi.opt_struct_size,
+            array_adr_offset_nonopt=elem * stride,
         )
-        node.children.append(subnode)
-        oi = vte.offset_info
-
-        if oi.is_1dim:
-            for elem in range(oi.array_element_count):
-                label = f"[{elem + oi.array_lower_bound}]"
-                if oi.has_relation:
-                    struct_type = index.get(oi.relation_id)
-                    stride = _tcom_size(struct_type)
-                    arr_node = Node(
-                        node_type=NodeType.STRUCT_ARRAY,
-                        name=label,
-                        access_id=elem,
-                        softdatatype=vte.softdatatype,
-                        relation_id=oi.relation_id,
-                        vte=vte,
-                        array_adr_offset_opt=elem * oi.opt_struct_size,
-                        array_adr_offset_nonopt=elem * stride,
-                    )
-                    subnode.children.append(arr_node)
-                    if struct_type is not None:
-                        _add_subnodes(arr_node, struct_type, index)
-                else:
-                    # TODO: for an Array of String inside a struct or UDT (offset-info type 3),
-                    # the two u16 fields may be swapped as they are for type 2; no capture shows it yet.
-                    stride = datatype_size(vte.softdatatype, string_len=oi.unspecified1)
-                    nonopt_off, nonopt_bit = _nonopt_element_offset(vte, elem, elem * stride)  # elem is the access id
-                    arr_node = Node(
-                        node_type=NodeType.ARRAY,
-                        name=label,
-                        access_id=elem,
-                        softdatatype=vte.softdatatype,
-                        vte=vte,
-                        array_adr_offset_opt=elem * stride,
-                        array_adr_offset_nonopt=nonopt_off,
-                        array_bitoffset_nonopt=nonopt_bit,
-                    )
-                    subnode.children.append(arr_node)
-
-        elif oi.is_mdim:
-            _add_mdim_subnodes(subnode, vte, oi, index)
-
-        elif oi.has_relation:
-            struct_type = index.get(oi.relation_id)
-            if struct_type is not None:
-                _add_subnodes(subnode, struct_type, index)
-        # else: scalar leaf, no children.
+    # TODO: for an Array of String inside a struct or UDT (offset-info type 3),
+    # the two u16 fields may be swapped as they are for type 2; no capture shows it yet.
+    stride = datatype_size(vte.softdatatype, string_len=oi.unspecified1)
+    nonopt_off, nonopt_bit = _nonopt_element_offset(vte, elem, elem * stride)  # elem is the access id
+    return Node(
+        node_type=NodeType.ARRAY,
+        name=label,
+        access_id=elem,
+        softdatatype=vte.softdatatype,
+        vte=vte,
+        array_adr_offset_opt=elem * stride,
+        array_adr_offset_nonopt=nonopt_off,
+        array_bitoffset_nonopt=nonopt_bit,
+    )
 
 
-def _add_mdim_subnodes(subnode: Node, vte: VartypeListElement, oi: OffsetInfo, index: dict[int, PObject]) -> None:
-    counts = oi.mdim_element_count
-    lowers = oi.mdim_lower_bounds
-    actdimensions = sum(1 for c in counts if c > 0)
-    struct_type = index.get(oi.relation_id) if oi.has_relation else None
-    stride = _tcom_size(struct_type) if oi.has_relation else datatype_size(vte.softdatatype, string_len=oi.unspecified1)
+def _mdim_axes(oi: OffsetInfo, position: int) -> list[int]:
+    """The index on each of the six axes of element ``position`` (axis 0 fastest), counted from 0.
 
-    xx = [0] * 6
-    arr_id = 0
-    n = 1
-    while n <= oi.array_element_count:
-        indices = (str(xx[j] + lowers[j]) for j in range(actdimensions - 1, -1, -1))
-        label = "[" + ",".join(indices) + "]"
-        elem_off = (n - 1) * stride
-
-        if oi.has_relation:
-            arr_node = Node(
-                node_type=NodeType.STRUCT_ARRAY,
-                name=label,
-                access_id=arr_id,
-                softdatatype=vte.softdatatype,
-                relation_id=oi.relation_id,
-                vte=vte,
-                array_adr_offset_opt=(n - 1) * oi.opt_struct_size,
-                array_adr_offset_nonopt=elem_off,
-            )
-            subnode.children.append(arr_node)
-            if struct_type is not None:
-                _add_subnodes(arr_node, struct_type, index)
+    An axis whose count is 0 wraps on every element, as the element loop always stepped it.
+    """
+    axes = [0] * 6
+    carry = position
+    for axis in range(5):
+        count = oi.mdim_element_count[axis]
+        if count > 0:
+            carry, axes[axis] = divmod(carry, count)
         else:
-            nonopt_off, nonopt_bit = _nonopt_element_offset(vte, arr_id, elem_off)
-            arr_node = Node(
-                node_type=NodeType.ARRAY,
-                name=label,
-                access_id=arr_id,
-                softdatatype=vte.softdatatype,
-                vte=vte,
-                array_adr_offset_opt=elem_off,
-                array_adr_offset_nonopt=nonopt_off,
-                array_bitoffset_nonopt=nonopt_bit,
-            )
-            subnode.children.append(arr_node)
+            carry = position
+    axes[5] = carry
+    return axes
 
-        # Odometer step (axis 0 fastest).
-        xx[0] += 1
-        # BOOL padding is confirmed for standard-access DBs on one S7-1500, FW V2.9; BBOOL's predates this
-        if vte.softdatatype in (Softdatatype.BOOL, Softdatatype.BBOOL) and xx[0] >= counts[0] and counts[0] % 8 != 0:
-            arr_id += 8 - (xx[0] % 8)  # rows of bits pad up to a byte
-        for dim in range(5):
-            if xx[dim] >= counts[dim]:
-                xx[dim] = 0
-                xx[dim + 1] += 1
-        arr_id += 1
-        n += 1
+
+def _mdim_access_id(vte: VartypeListElement, position: int) -> int:
+    row = vte.offset_info.mdim_element_count[0]
+    # BOOL padding is confirmed for standard-access DBs on one S7-1500, FW V2.9; BBOOL's predates this
+    if vte.softdatatype in (Softdatatype.BOOL, Softdatatype.BBOOL) and row > 0 and row % 8 != 0:
+        return position + (position // row) * (8 - row % 8)  # rows of bits pad up to a byte
+    return position
+
+
+def _element_mdim(vte: VartypeListElement, position: int, index: dict[int, PObject]) -> Node:
+    oi = vte.offset_info
+    axes = _mdim_axes(oi, position)
+    actdimensions = sum(1 for count in oi.mdim_element_count if count > 0)
+    label = "[" + ",".join(str(axes[j] + oi.mdim_lower_bounds[j]) for j in range(actdimensions - 1, -1, -1)) + "]"
+    access_id = _mdim_access_id(vte, position)
+    if oi.has_relation:
+        return Node(
+            node_type=NodeType.STRUCT_ARRAY,
+            name=label,
+            access_id=access_id,
+            softdatatype=vte.softdatatype,
+            relation_id=oi.relation_id,
+            vte=vte,
+            array_adr_offset_opt=position * oi.opt_struct_size,
+            array_adr_offset_nonopt=position * _tcom_size(index.get(oi.relation_id)),
+        )
+    elem_off = position * datatype_size(vte.softdatatype, string_len=oi.unspecified1)
+    nonopt_off, nonopt_bit = _nonopt_element_offset(vte, access_id, elem_off)
+    return Node(
+        node_type=NodeType.ARRAY,
+        name=label,
+        access_id=access_id,
+        softdatatype=vte.softdatatype,
+        vte=vte,
+        array_adr_offset_opt=elem_off,
+        array_adr_offset_nonopt=nonopt_off,
+        array_bitoffset_nonopt=nonopt_bit,
+    )
+
+
+def _element_position(vte: VartypeListElement, text: str) -> int | None:
+    """The position of the element whose label is ``[text]``, or None if the array has no such element."""
+    try:
+        indices = [int(part) for part in text.split(",")]
+    except ValueError:
+        return None
+    oi = vte.offset_info
+    if oi.is_1dim:
+        if len(indices) != 1:
+            return None
+        position = indices[0] - oi.array_lower_bound
+    else:
+        # The label lists the axes slowest first; axis 0 steps fastest.
+        actdimensions = sum(1 for count in oi.mdim_element_count if count > 0)
+        if len(indices) != actdimensions:
+            return None
+        position, stride = 0, 1
+        for axis in range(actdimensions):
+            count = oi.mdim_element_count[axis]
+            offset = indices[actdimensions - 1 - axis] - oi.mdim_lower_bounds[axis]
+            if not 0 <= offset < count:
+                return None
+            position += offset * stride
+            stride *= count
+    return position if 0 <= position < oi.array_element_count else None
 
 
 # ---------------------------------------------------------------------------
-# 8. Flatten
+# 9. Flatten
 # ---------------------------------------------------------------------------
+
+
+class _Cursor(NamedTuple):
+    """A node and what the path to it adds up to."""
+
+    node: Node
+    name: str
+    access_sequence: str
+    opt_off: int
+    nonopt_off: int
+    array_dimensions: tuple[tuple[int, int], ...]
+
+
+def _enter(
+    node: Node, name: str, access_sequence: str, opt_off: int, nonopt_off: int, array_dimensions: tuple[tuple[int, int], ...]
+) -> _Cursor:
+    # Accumulate this node's name and access-id contribution.
+    if node.node_type == NodeType.ROOT:
+        name += node.name
+        access_sequence += f"{node.access_id:X}"
+    elif node.node_type == NodeType.ARRAY:
+        name += node.name  # "[..]" index label, no dot
+        access_sequence += f".{node.access_id:X}"
+    elif node.node_type == NodeType.STRUCT_ARRAY:
+        name += node.name
+        access_sequence += f".{node.access_id:X}.1"
+    else:  # UNDEFINED / VAR member
+        name += "." + node.name
+        access_sequence += f".{node.access_id:X}"
+    if node.node_type in (NodeType.ARRAY, NodeType.STRUCT_ARRAY):
+        array_dimensions += _array_dimensions(node.vte)
+    return _Cursor(node, name, access_sequence, opt_off, nonopt_off, array_dimensions)
+
+
+def _start(root: Node) -> _Cursor:
+    return _enter(root, "", "", 0, 0, ())
+
+
+def _descend(cursor: _Cursor, child: Node) -> _Cursor:
+    node, opt_off, nonopt_off = cursor.node, cursor.opt_off, cursor.nonopt_off
+    # Descend into a branch — advance the running byte offsets.
+    if node.node_type == NodeType.ARRAY:
+        assert node.vte is not None
+        opt_off = node.vte.offset_info.opt_addr
+        nonopt_off = node.vte.offset_info.nonopt_addr
+    elif node.node_type == NodeType.STRUCT_ARRAY:
+        opt_off += node.array_adr_offset_opt
+        nonopt_off += node.array_adr_offset_nonopt
+    elif node.vte is not None:
+        opt_off += node.vte.offset_info.opt_addr
+        nonopt_off += node.vte.offset_info.nonopt_addr
+    if child.node_type == NodeType.ARRAY:
+        opt_off += child.array_adr_offset_opt
+        nonopt_off += child.array_adr_offset_nonopt
+    return _enter(child, cursor.name, cursor.access_sequence, opt_off, nonopt_off, cursor.array_dimensions)
+
+
+def _leaf_info(cursor: _Cursor) -> VarInfo | None:
+    """The tag at a leaf, or None if its datatype is not a readable leaf."""
+    node = cursor.node
+    if node.node_type == NodeType.ROOT or not is_softdatatype_supported(node.softdatatype):
+        return None
+
+    vte = node.vte
+    info = VarInfo(
+        name=cursor.name,
+        access_sequence=cursor.access_sequence,
+        softdatatype=node.softdatatype,
+        symbol_crc=vte.symbol_crc if vte is not None else 0,
+        array_dimensions=cursor.array_dimensions,
+        string_length=vte.offset_info.unspecified1 if vte is not None else 0,
+    )
+    if node.node_type == NodeType.ARRAY:
+        # Basic-array element: offset already includes the element stride.
+        info.opt_address = cursor.opt_off
+        info.nonopt_address = cursor.nonopt_off
+    else:
+        assert node.vte is not None
+        info.opt_address = cursor.opt_off + node.vte.offset_info.opt_addr
+        info.nonopt_address = cursor.nonopt_off + node.vte.offset_info.nonopt_addr
+
+    if node.softdatatype == Softdatatype.BOOL and vte is not None:
+        # A top-level member (POffsetInfoType 8) keeps both bits in the BitoffsetinfoFlags (S7-1500, FW V2.9).
+        top_level = vte.offsetinfotype == 8
+        info.opt_bitoffset = vte.opt_bitoffset if top_level else vte.attribute_bitoffset
+        info.nonopt_bitoffset = vte.nonopt_bitoffset if top_level or vte.classic else vte.attribute_bitoffset
+    elif node.softdatatype == Softdatatype.BBOOL and vte is not None:
+        info.opt_bitoffset = vte.opt_bitoffset
+    # Only Bool array elements carry a standard-access bit (seen on one S7-1500, FW V2.9; other array types unconfirmed).
+    if node.node_type == NodeType.ARRAY and node.softdatatype == Softdatatype.BOOL:
+        info.nonopt_bitoffset = node.array_bitoffset_nonopt
+    return info
+
+
+def _iter_leaves(cursor: _Cursor, children_of: Callable[[Node], Iterable[Node]]) -> Iterator[VarInfo]:
+    children = iter(children_of(cursor.node))
+    first = next(children, None)
+    if first is None:
+        info = _leaf_info(cursor)
+        if info is not None:
+            yield info
+        return
+    for child in itertools.chain((first,), children):
+        yield from _iter_leaves(_descend(cursor, child), children_of)
+
+
+def _built_children(node: Node) -> list[Node]:
+    return node.children
 
 
 def build_flat_list(root_nodes: list[Node]) -> list[VarInfo]:
     """Walk each populated ROOT and produce the flat list of readable tags."""
     result: list[VarInfo] = []
     for root in root_nodes:
-        if not root.children:
-            continue
-        _walk(root, "", "", 0, 0, (), result)
+        if root.children:
+            result.extend(_iter_leaves(_start(root), _built_children))
     return result
 
 
@@ -936,84 +1103,173 @@ def _array_dimensions(vte: VartypeListElement | None) -> tuple[tuple[int, int], 
     return ()
 
 
-def _walk(
-    node: Node,
-    names: str,
-    access_ids: str,
-    opt_off: int,
-    nonopt_off: int,
-    array_dimensions: tuple[tuple[int, int], ...],
-    result: list[VarInfo],
-) -> None:
-    # Accumulate this node's name and access-id contribution.
-    if node.node_type == NodeType.ROOT:
-        names = names + node.name
-        access_ids = access_ids + f"{node.access_id:X}"
-    elif node.node_type == NodeType.ARRAY:
-        names = names + node.name  # "[..]" index label, no dot
-        access_ids = access_ids + "." + f"{node.access_id:X}"
-    elif node.node_type == NodeType.STRUCT_ARRAY:
-        names = names + node.name
-        access_ids = access_ids + "." + f"{node.access_id:X}" + ".1"
-    else:  # UNDEFINED / VAR member
-        names = names + "." + node.name
-        access_ids = access_ids + "." + f"{node.access_id:X}"
+# ---------------------------------------------------------------------------
+# 10. Lazy symbol tree
+# ---------------------------------------------------------------------------
 
-    if node.node_type in (NodeType.ARRAY, NodeType.STRUCT_ARRAY):
-        array_dimensions += _array_dimensions(node.vte)
 
-    if node.children:
-        # Descend into a branch — advance the running byte offsets.
-        if node.node_type == NodeType.ARRAY:
+@dataclass(frozen=True)
+class SymbolNode:
+    """One node of a :class:`SymbolTree`: a root, a member or an array element."""
+
+    name: str
+    softdatatype: int
+    #: The node's own array dimensions as (lower bound, element count) pairs; () when it is not an array.
+    dimensions: tuple[tuple[int, int], ...]
+    has_children: bool
+
+
+class SymbolTree:
+    """The tags of a program, found from its type objects without expanding arrays.
+
+    ``build_flat_list`` makes one entry per array element, so an ``Array[0..999999] of Real``
+    costs a million entries. A ``SymbolTree`` steps through the type graph instead:
+    :meth:`resolve`, :meth:`children` and :meth:`count` cost about the same for that array
+    as for a scalar. Its names, access sequences and offsets equal ``build_flat_list``'s.
+
+    Args:
+        roots: the ROOT nodes, one per data block and process area, as for :func:`build_tree`.
+        type_objects: the type objects of the type-info container (:func:`extract_type_info_objects`).
+    """
+
+    def __init__(self, roots: Iterable[Node], type_objects: Iterable[PObject]) -> None:
+        self._roots = [root for root in roots if root.node_type == NodeType.ROOT]
+        self._index = _index_type_objects(type_objects)
+        self._member_names: dict[int, dict[str, list[int]]] = {}
+        self._type_counts: dict[int, int] = {}
+
+    def resolve(self, path: str) -> VarInfo:
+        """The readable tag named ``path``, as :func:`build_flat_list` gives it.
+
+        ``path`` is a name as ``browse()`` gives it: ``DB.member[i].x``, ``DB.grid[i,j]``.
+        Member names are matched against the type, so a name that holds ``.`` or ``[`` resolves.
+
+        Raises:
+            KeyError: ``path`` is not a readable tag: an unknown name, an index out of range, or a struct.
+        """
+        cursor = self._find(path, readable=True)
+        info = _leaf_info(cursor) if cursor is not None else None
+        if info is None:
+            raise KeyError(f"Unknown symbolic tag: {path!r}")
+        return info
+
+    def children(self, path: str = "") -> list[SymbolNode]:
+        """One level below ``path``: the roots for ``""``, else the members of a root, struct or struct-array element.
+
+        An array member is one node with its dimensions: name an element (``path[i]``) to go below it.
+
+        Raises:
+            KeyError: ``path`` is unknown.
+            ValueError: ``path`` is an array.
+        """
+        if not path:
+            return [self._symbol_node(_start(root)) for root in self._roots]
+        cursor = self._locate(path)
+        if _element_count(cursor.node):
+            dimensions = _array_dimensions(cursor.node.vte)
+            raise ValueError(f"{path!r} is an array {dimensions}: name one of its elements")
+        return [self._symbol_node(_descend(cursor, child)) for child in _children(cursor.node, self._index)]
+
+    def count(self, path: str = "") -> int:
+        """How many readable tags lie at or below ``path`` (in the whole program for ``""``), without expanding arrays.
+
+        Raises:
+            KeyError: ``path`` is unknown.
+        """
+        if not path:
+            return sum(self._count(root) for root in self._roots)
+        return self._count(self._locate(path).node)
+
+    def iter_leaves(self, path: str = "") -> Iterator[VarInfo]:
+        """The readable tags at or below ``path``, one at a time, in :func:`build_flat_list` order.
+
+        This visits every array element; prefer :meth:`resolve` and :meth:`count`.
+
+        Raises:
+            KeyError: ``path`` is unknown.
+        """
+        cursors = [_start(root) for root in self._roots] if not path else [self._locate(path)]
+        for cursor in cursors:
+            yield from _iter_leaves(cursor, self._children_of)
+
+    def _children_of(self, node: Node) -> Iterator[Node]:
+        return _children(node, self._index)
+
+    def _symbol_node(self, cursor: _Cursor) -> SymbolNode:
+        node = cursor.node
+        member = node.node_type in (NodeType.UNDEFINED, NodeType.VAR)
+        return SymbolNode(
+            name=cursor.name,
+            softdatatype=node.softdatatype,
+            dimensions=_array_dimensions(node.vte) if member else (),
+            has_children=_child_count(node, self._index) > 0,
+        )
+
+    def _count(self, node: Node) -> int:
+        member_type = _member_type(node, self._index)
+        if member_type is not None and member_type.vartype_list:
+            rid = member_type.relation_id
+            if rid not in self._type_counts:
+                members = range(len(member_type.vartype_list))
+                self._type_counts[rid] = sum(self._count(_member_node(member_type, i)) for i in members)
+            return self._type_counts[rid]
+        elements = _element_count(node)
+        if elements:
+            # Every element of an array has the same type, so the same number of tags.
+            return elements * self._count(_child(node, 0, self._index))
+        return 1 if node.node_type != NodeType.ROOT and is_softdatatype_supported(node.softdatatype) else 0
+
+    def _locate(self, path: str) -> _Cursor:
+        cursor = self._find(path, readable=False)
+        if cursor is None:
+            raise KeyError(f"Unknown symbol path: {path!r}")
+        return cursor
+
+    def _find(self, path: str, *, readable: bool) -> _Cursor | None:
+        """The node named ``path``; with ``readable``, the first readable tag of that name, as the flat list orders them."""
+        for root in self._roots:
+            if path.startswith(root.name):
+                found = self._match(_start(root), path, len(root.name), readable)
+                if found is not None:
+                    return found
+        return None
+
+    def _match(self, cursor: _Cursor, path: str, pos: int, readable: bool) -> _Cursor | None:
+        if pos == len(path):
+            if readable and (_child_count(cursor.node, self._index) or _leaf_info(cursor) is None):
+                return None
+            return cursor
+        # A member name may hold "." or "[", so try each member it could be, in declaration order.
+        for child, end in self._steps(cursor.node, path, pos):
+            found = self._match(_descend(cursor, child), path, end, readable)
+            if found is not None:
+                return found
+        return None
+
+    def _steps(self, node: Node, path: str, pos: int) -> Iterator[tuple[Node, int]]:
+        """Each child of ``node`` whose name part starts ``path`` at ``pos``, with where its part ends."""
+        member_type = _member_type(node, self._index)
+        if member_type is not None:
+            if path[pos] != ".":
+                return
+            names = self._names(member_type)
+            ends = [end for end in range(pos + 1, len(path)) if path[end] in ".["] + [len(path)]
+            for i, end in sorted((i, end) for end in ends for i in names.get(path[pos + 1 : end], ())):
+                yield _member_node(member_type, i), end
+        elif _element_count(node) and path[pos] == "[":
             assert node.vte is not None
-            opt_off = node.vte.offset_info.opt_addr
-            nonopt_off = node.vte.offset_info.nonopt_addr
-        elif node.node_type == NodeType.STRUCT_ARRAY:
-            opt_off += node.array_adr_offset_opt
-            nonopt_off += node.array_adr_offset_nonopt
-        elif node.vte is not None:
-            opt_off += node.vte.offset_info.opt_addr
-            nonopt_off += node.vte.offset_info.nonopt_addr
+            end = path.find("]", pos) + 1
+            position = _element_position(node.vte, path[pos + 1 : end - 1]) if end else None
+            if position is not None:
+                child = _child(node, position, self._index)
+                if child.name == path[pos:end]:
+                    yield child, end
 
-        for child in node.children:
-            child_opt, child_nonopt = opt_off, nonopt_off
-            if child.node_type == NodeType.ARRAY:
-                child_opt += child.array_adr_offset_opt
-                child_nonopt += child.array_adr_offset_nonopt
-            _walk(child, names, access_ids, child_opt, child_nonopt, array_dimensions, result)
-        return
-
-    # Leaf node — emit if the datatype is a readable leaf.
-    if not is_softdatatype_supported(node.softdatatype):
-        return
-
-    vte = node.vte
-    info = VarInfo(
-        name=names,
-        access_sequence=access_ids,
-        softdatatype=node.softdatatype,
-        symbol_crc=vte.symbol_crc if vte is not None else 0,
-        array_dimensions=array_dimensions,
-        string_length=vte.offset_info.unspecified1 if vte is not None else 0,
-    )
-    if node.node_type == NodeType.ARRAY:
-        # Basic-array element: offset already includes the element stride.
-        info.opt_address = opt_off
-        info.nonopt_address = nonopt_off
-    else:
-        assert node.vte is not None
-        info.opt_address = opt_off + node.vte.offset_info.opt_addr
-        info.nonopt_address = nonopt_off + node.vte.offset_info.nonopt_addr
-
-    if node.softdatatype == Softdatatype.BOOL and vte is not None:
-        # A top-level member (POffsetInfoType 8) keeps both bits in the BitoffsetinfoFlags (S7-1500, FW V2.9).
-        top_level = vte.offsetinfotype == 8
-        info.opt_bitoffset = vte.opt_bitoffset if top_level else vte.attribute_bitoffset
-        info.nonopt_bitoffset = vte.nonopt_bitoffset if top_level or vte.classic else vte.attribute_bitoffset
-    elif node.softdatatype == Softdatatype.BBOOL and vte is not None:
-        info.opt_bitoffset = vte.opt_bitoffset
-    # Only Bool array elements carry a standard-access bit (seen on one S7-1500, FW V2.9; other array types unconfirmed).
-    if node.node_type == NodeType.ARRAY and node.softdatatype == Softdatatype.BOOL:
-        info.nonopt_bitoffset = node.array_bitoffset_nonopt
-
-    result.append(info)
+    def _names(self, member_type: PObject) -> dict[str, list[int]]:
+        rid = member_type.relation_id
+        if rid not in self._member_names:
+            names: dict[str, list[int]] = {}
+            for i in range(len(member_type.vartype_list)):
+                names.setdefault(member_type.varname_list[i] if i < len(member_type.varname_list) else "", []).append(i)
+            self._member_names[rid] = names
+        return self._member_names[rid]
