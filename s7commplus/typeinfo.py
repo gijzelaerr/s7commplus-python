@@ -1192,6 +1192,32 @@ class SymbolTree:
         for cursor in cursors:
             yield from _iter_leaves(cursor, self._children_of)
 
+    def _plain_names(self) -> bool:
+        """Whether each name splits at ``.`` and ``[`` into one path, so no two tags share a name.
+
+        It holds when no root name is empty, no root or member name holds ``.`` or ``[``, and no two roots,
+        or members of one type, share a name. Each type is checked once, without expanding arrays.
+        """
+        names = [root.name for root in self._roots]
+        if "" in names or len(set(names)) < len(names) or any("." in name or "[" in name for name in names):
+            return False
+        seen: set[int] = set()
+        nodes = list(self._roots)
+        while nodes:
+            node = nodes.pop()
+            member_type = _member_type(node, self._index)
+            if member_type is None:
+                if _element_count(node):
+                    nodes.append(_child(node, 0, self._index))  # every element has the same type
+                continue
+            if member_type.relation_id in seen:
+                continue
+            seen.add(member_type.relation_id)
+            if any(len(at) > 1 or "." in name or "[" in name for name, at in self._names(member_type).items()):
+                return False
+            nodes.extend(_member_node(member_type, i) for i in range(len(member_type.vartype_list)))
+        return True
+
     def _children_of(self, node: Node) -> Iterator[Node]:
         return _children(node, self._index)
 

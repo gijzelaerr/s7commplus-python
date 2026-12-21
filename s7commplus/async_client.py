@@ -98,7 +98,7 @@ from .client import (
     _plan_tag_writes,
     _subscriptions_interrupted,
 )
-from .catalog import SymbolCatalog, SymbolicTag, TagResult
+from .catalog import SymbolCatalog, SymbolicTag, TagResult, _browse_entry
 from .codec import (
     parse_create_object_session_id,
     parse_or_raise_for_return_value,
@@ -1544,8 +1544,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
 
     async def refresh_tag_catalog(self) -> SymbolCatalog:
         """Browse the PLC and replace the cached symbolic tag catalog."""
-        variables, signature, times = await self._browse_layout()
-        self._symbol_catalog = SymbolCatalog.from_browse(variables)
+        tree, signature, times = await self._browse_layout()
+        self._symbol_catalog = SymbolCatalog._from_tree(tree)
         # A type-info object that did not answer the filtered EXPLORE stays checked by
         # block list only; recording it again would rebrowse the catalog on every check.
         times = {ti_rid: time for ti_rid, time in times.items() if ti_rid not in self._silent_type_infos}
@@ -1926,10 +1926,10 @@ class S7CommPlusAsyncClient(_ClientMethods):
         Returns:
             List of variable info dicts.
         """
-        return (await self._browse_layout())[0]
+        return [_browse_entry(info) for info in (await self._browse_layout())[0].iter_leaves()]
 
-    async def _browse_layout(self) -> tuple[list[dict[str, Any]], list[tuple[str, int, int]], dict[int, bytes]]:
-        """:meth:`browse`, also returning the block-list signature and type-info modification times."""
+    async def _browse_layout(self) -> tuple[typeinfo.SymbolTree, list[tuple[str, int, int]], dict[int, bytes]]:
+        """The program's symbol tree, with the block-list signature and type-info modification times."""
         self._require_connected()
         # Phase A: enumerate data blocks. Phase B/C: resolve each DB's type-info RID
         # (a LID=1 read — needed for instance DBs whose TI is not their own RID) and seed
@@ -1955,29 +1955,9 @@ class S7CommPlusAsyncClient(_ClientMethods):
         # Phase D: explore the OMS type-info container (a large, multi-fragment PDU).
         type_objects = await self._with_reconnect(self._explore_type_info_container)
 
-        # Phase E: recombine type-info with the DB/area nodes and flatten.
-        typeinfo.build_tree(root_nodes, type_objects)
-        variables: list[dict[str, Any]] = []
-        for v in typeinfo.build_flat_list(root_nodes):
-            try:
-                data_type = typeinfo.Softdatatype(v.softdatatype).name
-            except ValueError:
-                data_type = str(v.softdatatype)
-            variables.append(
-                {
-                    "name": v.name,
-                    "access_sequence": v.access_sequence,
-                    "data_type": data_type,
-                    "opt_address": v.opt_address,
-                    "opt_bitoffset": v.opt_bitoffset,
-                    "nonopt_address": v.nonopt_address,
-                    "nonopt_bitoffset": v.nonopt_bitoffset,
-                    "symbol_crc": v.symbol_crc,
-                    "array_dimensions": v.array_dimensions,
-                    "string_length": v.string_length,
-                }
-            )
-        return variables, _block_signature(blocks), _type_info_times(root_nodes, type_objects)
+        # Phase E: recombine type-info with the DB/area nodes.
+        tree = typeinfo.SymbolTree(root_nodes, type_objects)
+        return tree, _block_signature(blocks), _type_info_times(root_nodes, type_objects)
 
     async def _read_typeinfo_rid(self, db_rid: int) -> int:
         """Read LID=1 of a DB to get its type-info RID (0 if the DB has no readable value)."""

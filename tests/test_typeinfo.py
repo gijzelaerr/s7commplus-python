@@ -16,6 +16,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from s7commplus import typeinfo as ti
+from s7commplus.catalog import ArrayDimension, SymbolCatalog
 from s7commplus.protocol import DataType
 from s7commplus.vlq import encode_uint32_vlq
 from tests.symbol_tree_check import assert_tree_matches_flat_list
@@ -1384,31 +1385,41 @@ class TestSymbolTree:
         assert [info.name for info in self.tree().iter_leaves("Prog.Motors[1]")] == ["Prog.Motors[1].On", "Prog.Motors[1].Rpm"]
 
 
+def _big() -> tuple[list["ti.Node"], list["ti.PObject"]]:
+    """A DB of an Array[0..999999] of Real and an Array[1..1000] of a struct that holds an Array[0..999] of Real."""
+    sdt = ti.Softdatatype
+    batch = _type(
+        0x500,
+        {"Samples": _vte(1, sdt.REAL, _array(1000, code=3)), "Id": _vte(2, sdt.INT, ti.OffsetInfo(code=1, opt_addr=4000))},
+        size=4002,
+    )
+    batches = ti.OffsetInfo(
+        code=13, opt_addr=8, array_lower_bound=1, array_element_count=1000, opt_struct_size=4002, relation_id=0x500
+    )
+    batches.has_relation = batches.is_1dim = True
+    big = _type(0x100, {"Values": _vte(1, sdt.REAL, _array(1_000_000)), "Batches": _vte(2, sdt.STRUCT, batches)})
+    return [_root("Big", 0x8A0E0002, 0x100)], [big, batch]
+
+
+def _count_nodes(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """One entry for each Node made from now on."""
+    made: list[None] = []
+
+    class CountingNode(ti.Node):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            made.append(None)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(ti, "Node", CountingNode)
+    return made
+
+
 class TestSymbolTreeBound:
     """A million array elements resolve and count without a node per element."""
 
     def test_a_million_elements_and_an_array_of_structs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        sdt = ti.Softdatatype
-        batch = _type(
-            0x500,
-            {"Samples": _vte(1, sdt.REAL, _array(1000, code=3)), "Id": _vte(2, sdt.INT, ti.OffsetInfo(code=1, opt_addr=4000))},
-            size=4002,
-        )
-        batches = ti.OffsetInfo(
-            code=13, opt_addr=8, array_lower_bound=1, array_element_count=1000, opt_struct_size=4002, relation_id=0x500
-        )
-        batches.has_relation = batches.is_1dim = True
-        big = _type(0x100, {"Values": _vte(1, sdt.REAL, _array(1_000_000)), "Batches": _vte(2, sdt.STRUCT, batches)})
-        tree = ti.SymbolTree([_root("Big", 0x8A0E0002, 0x100)], [big, batch])
-
-        made: list[None] = []
-
-        class CountingNode(ti.Node):
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                made.append(None)
-                super().__init__(*args, **kwargs)
-
-        monkeypatch.setattr(ti, "Node", CountingNode)
+        tree = ti.SymbolTree(*_big())
+        made = _count_nodes(monkeypatch)
         assert tree.count("Big.Values") == 1_000_000
         assert tree.count() == 1_000_000 + 1000 * 1001
         values = tree.resolve("Big.Values[999999]")
@@ -1417,16 +1428,36 @@ class TestSymbolTreeBound:
         assert (sample.access_sequence, sample.opt_address) == ("8A0E0002.2.3E7.1.1.3E7", 8 + 999 * 4002 + 999 * 4)
         assert len(made) < 50
 
+    def test_the_catalog_takes_no_entry_per_element(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        tree = ti.SymbolTree(*_big())
+        made = _count_nodes(monkeypatch)
+        catalog = SymbolCatalog._from_tree(tree)
+        assert len(catalog) == 1_000_000 + 1000 * 1001
+        values = catalog.resolve("Big.Values[999999]")
+        assert (values.lids, values.opt_address, values.array_dimensions) == (
+            (1, 0xF423F),
+            3_999_996,
+            (ArrayDimension(0, 1_000_000),),
+        )
+        sample = catalog.resolve("Big.Batches[1000].Samples[999]")
+        assert (sample.lids, sample.opt_address) == ((2, 0x3E7, 1, 1, 0x3E7), 8 + 999 * 4002 + 999 * 4)
+        assert [tag.name for tag in catalog.members("Big.Batches[1000].Id")] == []
+        assert len(made) < 50
+
 
 _LEAF_TYPES = [int(code) for code in ti.Softdatatype if code in (0, 1, 3, 4, 5, 8, 17, 19, 61, 62, 67)] + [0x7F]
 _NAMES = ["a", "b", "a.b", "b[0]", "x]", "", "ä"]
+_ROOT_NAMES = ["DB1", "DB1.a", "DB1[0]", "DB2", ""]
 
 
 @st.composite
-def _type_graphs(draw: st.DrawFn) -> tuple[list["ti.Node"], list["ti.PObject"]]:
+def _type_graphs(
+    draw: st.DrawFn, names: list[str] = _NAMES, root_names: list[str] = _ROOT_NAMES, unique: bool = False
+) -> tuple[list["ti.Node"], list["ti.PObject"]]:
     """A random program: types whose members are scalars, structs, arrays and arrays of structs of later types.
 
-    A member points only at a later type or at a missing one, so the graph has no cycle.
+    A member points only at a later type or at a missing one, so the graph has no cycle. Member and
+    root names come from ``names`` and ``root_names``; with ``unique``, no two siblings share one.
     """
     rids = [0x91000000 + i for i in range(draw(st.integers(1, 4)))]
     small = st.integers(0, 40)
@@ -1461,18 +1492,15 @@ def _type_graphs(draw: st.DrawFn) -> tuple[list["ti.Node"], list["ti.PObject"]]:
                     offset_info=oi,
                 )
             )
-        names = [draw(st.sampled_from(_NAMES)) for _ in vtes[: len(vtes) - draw(st.integers(0, min(1, len(vtes))))]]
+        named = len(vtes) - draw(st.integers(0, min(1, len(vtes))))
+        varnames = draw(st.lists(st.sampled_from(names), min_size=named, max_size=named, unique=unique))
         size = draw(st.integers(0, 16))
         type_objects.append(
-            ti.PObject(relation_id=rid, attributes={1502: struct.pack(">I", size)}, vartype_list=vtes, varname_list=names)
+            ti.PObject(relation_id=rid, attributes={1502: struct.pack(">I", size)}, vartype_list=vtes, varname_list=varnames)
         )
     roots = [
-        _root(
-            draw(st.sampled_from(["DB1", "DB1.a", "DB2"])),
-            draw(st.integers(1, 0xFFFFFFFF)),
-            draw(st.sampled_from([*rids, 0x9BEEF])),
-        )
-        for _ in range(draw(st.integers(1, 3)))
+        _root(name, draw(st.integers(1, 0xFFFFFFFF)), draw(st.sampled_from([*rids, 0x9BEEF])))
+        for name in draw(st.lists(st.sampled_from(root_names), min_size=1, max_size=3, unique=unique))
     ]
     return roots, type_objects
 
@@ -1481,5 +1509,14 @@ def _type_graphs(draw: st.DrawFn) -> tuple[list["ti.Node"], list["ti.PObject"]]:
 @given(_type_graphs())
 def test_a_random_program_resolves_every_tag_by_name(graph: tuple[list["ti.Node"], list["ti.PObject"]]) -> None:
     roots, type_objects = graph
+    ti.build_tree(roots, type_objects)
+    assert_tree_matches_flat_list(roots, type_objects)
+
+
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(_type_graphs(names=["a", "b", "c", "x]", "ä"], root_names=["DB1", "DB2", "DB3"], unique=True))
+def test_a_random_program_of_plain_names_is_looked_up_in_its_tree(graph: tuple[list["ti.Node"], list["ti.PObject"]]) -> None:
+    roots, type_objects = graph
+    assert ti.SymbolTree(roots, type_objects)._plain_names()  # so its catalog indexes no tag
     ti.build_tree(roots, type_objects)
     assert_tree_matches_flat_list(roots, type_objects)

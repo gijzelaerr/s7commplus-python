@@ -21,6 +21,7 @@ from s7commplus.protocol import DataType, Ids, ProtocolVersion
 from s7commplus.server import S7CommPlusServer
 from s7commplus.typeinfo import Softdatatype
 from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
+from tests.symbol_tree_check import tree_of
 
 TIME = Ids.VARIABLE_TYPE_STRUCT_MODIFICATION_TIME
 BLOCKS = [ProgramObject(0x8A0E0001, Ids.DB_CLASS_RID, "DB1")]
@@ -119,7 +120,7 @@ def test_sync_refreshes_on_first_call_then_only_on_change() -> None:
     one = [ProgramObject(0x8A0E0001, Ids.DB_CLASS_RID, "DB1")]
     client.list_datablocks = MagicMock(return_value=one)  # type: ignore[method-assign]
     client._browse_layout = MagicMock(  # type: ignore[method-assign]
-        side_effect=lambda: ([], _block_signature(client.list_datablocks.return_value), {})
+        side_effect=lambda: (tree_of(), _block_signature(client.list_datablocks.return_value), {})
     )
 
     assert client.refresh_caches_if_program_changed() is True  # first call establishes the baseline
@@ -153,7 +154,7 @@ async def test_async_refreshes_only_on_change() -> None:
     client._connection._connected = True
     client.list_datablocks = AsyncMock(return_value=[ProgramObject(1, Ids.DB_CLASS_RID, "DB1")])  # type: ignore[method-assign]
     client._browse_layout = AsyncMock(  # type: ignore[method-assign]
-        side_effect=lambda: ([], _block_signature(client.list_datablocks.return_value), {})
+        side_effect=lambda: (tree_of(), _block_signature(client.list_datablocks.return_value), {})
     )
 
     assert await client.refresh_caches_if_program_changed() is True
@@ -165,9 +166,9 @@ async def test_async_refreshes_only_on_change() -> None:
     assert client._browse_layout.await_count == 2
 
 
-def _layout(times: dict[int, bytes], names: tuple[str, ...] = ("DB1.a",)) -> tuple[list[dict[str, Any]], Any, Any]:
-    variables = [{"name": name, "access_sequence": "8A0E0001.1", "data_type": "INT"} for name in names]
-    return variables, list(SIGNATURE), dict(times)
+def _layout(times: dict[int, bytes], names: tuple[str, ...] = ("DB1.a",)) -> tuple[typeinfo.SymbolTree, Any, Any]:
+    tree = tree_of(*((name, "8A0E0001.1", Softdatatype.INT) for name in names))
+    return tree, list(SIGNATURE), dict(times)
 
 
 def _catalog_client(*layouts: Any) -> S7CommPlusClient:

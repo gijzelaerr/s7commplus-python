@@ -1,9 +1,10 @@
 """Pytest configuration for s7commplus tests."""
 
+import dataclasses
 import os
 import socket
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -268,19 +269,35 @@ def plc_db_write(request: pytest.FixtureRequest) -> int:
     return int(request.config.getoption("--plc-db-write"))
 
 
-# SymbolTree must agree with build_flat_list on every tree that any test builds: the type-info
-# tests, the register tests and the emulator browse tests alike.
+# SymbolTree and its catalog must agree with build_flat_list on every program that any test builds a
+# tree of: the type-info tests, the register tests and the emulator browse and catalog tests alike.
+# A program of more than _CHECKED_TAGS tags is left to its own test: its flat list holds one entry per element.
+_CHECKED_TAGS = 20_000
+
+
 @pytest.fixture(autouse=True)
 def every_built_tree_resolves_by_name(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """After each test, check SymbolTree against every tree the test built with build_tree()."""
+    """After each test, check every program the test passed to build_tree() or SymbolTree()."""
     built: list[tuple[list[ti.Node], list[ti.PObject]]] = []
-    build_tree = ti.build_tree
+    build_tree, symbol_tree_init = ti.build_tree, ti.SymbolTree.__init__
 
     def recording_build_tree(root_nodes: list[ti.Node], type_objects: list[ti.PObject]) -> None:
         built.append((root_nodes, type_objects))
         build_tree(root_nodes, type_objects)
 
+    def recording_init(tree: ti.SymbolTree, roots: Iterable[ti.Node], type_objects: Iterable[ti.PObject]) -> None:
+        roots, type_objects = list(roots), list(type_objects)
+        built.append((roots, type_objects))
+        symbol_tree_init(tree, roots, type_objects)
+
     monkeypatch.setattr(ti, "build_tree", recording_build_tree)
+    monkeypatch.setattr(ti.SymbolTree, "__init__", recording_init)
     yield
-    for roots, type_objects in built:
-        assert_tree_matches_flat_list(roots, type_objects)
+    monkeypatch.setattr(ti.SymbolTree, "__init__", symbol_tree_init)  # the checks build trees of their own
+    programs = {(tuple(map(id, roots)), tuple(map(id, objects))): (roots, list(objects)) for roots, objects in built}
+    for roots, type_objects in programs.values():
+        if ti.SymbolTree(roots, type_objects).count() > _CHECKED_TAGS:
+            continue
+        fresh = [dataclasses.replace(root, children=[]) for root in roots]  # build_tree() appends to children
+        build_tree(fresh, type_objects)
+        assert_tree_matches_flat_list(fresh, type_objects)
