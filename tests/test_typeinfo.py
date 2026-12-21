@@ -1170,6 +1170,80 @@ def _program() -> tuple[list["ti.Node"], list["ti.PObject"]]:
     return roots, [prog, motor, cell, marea]
 
 
+def _plant() -> tuple[list["ti.Node"], list["ti.PObject"]]:
+    """A synthetic DB of struct arrays, multi-dim arrays and nested UDTs, each inside the others."""
+    sdt = ti.Softdatatype
+    valve = _type(
+        0x500,
+        {
+            "Open": _vte(1, sdt.BOOL, ti.OffsetInfo(code=1)),
+            "Pos": _vte(2, sdt.REAL, ti.OffsetInfo(code=1, opt_addr=4, nonopt_addr=4)),
+        },
+        size=8,
+    )
+    station = _type(
+        0x600,
+        {
+            "Valve": _vte(1, sdt.STRUCT, _struct(0x500, code=5)),
+            "Temps": _vte(2, sdt.REAL, _array(3, code=3, opt_addr=8, nonopt_addr=8)),
+            "Valves": _vte(
+                3,
+                sdt.STRUCT,
+                ti.OffsetInfo(
+                    code=6,
+                    opt_addr=20,
+                    nonopt_addr=20,
+                    array_element_count=2,
+                    opt_struct_size=8,
+                    nonopt_struct_size=8,
+                    relation_id=0x500,
+                    has_relation=True,
+                    is_1dim=True,
+                ),
+            ),
+        },
+        size=36,
+    )
+    plant = _type(
+        0x700,
+        {
+            "Stations": _vte(
+                0xA,
+                sdt.STRUCT,
+                ti.OffsetInfo(
+                    code=13,
+                    array_lower_bound=1,
+                    array_element_count=2,
+                    opt_struct_size=36,
+                    nonopt_struct_size=36,
+                    relation_id=0x600,
+                    has_relation=True,
+                    is_1dim=True,
+                ),
+            ),
+            "Bays": _vte(
+                0xB,
+                sdt.STRUCT,
+                ti.OffsetInfo(
+                    code=14,
+                    opt_addr=72,
+                    nonopt_addr=72,
+                    array_element_count=6,
+                    mdim_element_count=[3, 2, 0, 0, 0, 0],
+                    mdim_lower_bounds=[0, 1, 0, 0, 0, 0],
+                    opt_struct_size=36,
+                    nonopt_struct_size=36,
+                    relation_id=0x600,
+                    has_relation=True,
+                    is_mdim=True,
+                ),
+            ),
+            "Rack": _vte(0xC, sdt.INT, _mdim([2, 2, 2], [0, 0, -1], opt_addr=288, nonopt_addr=288)),
+        },
+    )
+    return [_root("Plant", 0x8A0E0002, 0x700)], [plant, station, valve]
+
+
 class TestSymbolTree:
     def tree(self) -> "ti.SymbolTree":
         return ti.SymbolTree(*_program())
@@ -1179,6 +1253,28 @@ class TestSymbolTree:
         ti.build_tree(roots, type_objects)
         assert len(ti.build_flat_list(roots)) == 42
         assert_tree_matches_flat_list(roots, type_objects)
+
+    def test_struct_arrays_multi_dim_arrays_and_nested_udts_match_the_flat_list(self) -> None:
+        roots, type_objects = _plant()
+        ti.build_tree(roots, type_objects)
+        flat = ti.build_flat_list(roots)
+        assert_tree_matches_flat_list(roots, type_objects)
+        tree = ti.SymbolTree(roots, type_objects)
+        # A station holds 2 + 3 + 2 * 2 = 9 tags: 2 stations, 6 bays and an 8-element Int cube.
+        assert (len(flat), tree.count("Plant.Stations"), tree.count("Plant.Bays"), tree.count("Plant.Rack")) == (80, 18, 54, 8)
+        deepest = [info.name for info in flat if info.name.startswith("Plant.Bays[") and info.name.endswith(".Pos")]
+        assert len(deepest) == 6 * 3  # each bay's nested Valve and its two Valves
+        assert [info.name for info in tree.iter_leaves("Plant.Stations[2]")] == [
+            "Plant.Stations[2].Valve.Open",
+            "Plant.Stations[2].Valve.Pos",
+            "Plant.Stations[2].Temps[0]",
+            "Plant.Stations[2].Temps[1]",
+            "Plant.Stations[2].Temps[2]",
+            "Plant.Stations[2].Valves[0].Open",
+            "Plant.Stations[2].Valves[0].Pos",
+            "Plant.Stations[2].Valves[1].Open",
+            "Plant.Stations[2].Valves[1].Pos",
+        ]
 
     def test_one_dim_element(self) -> None:
         assert self.tree().resolve("Prog.Line[10]") == ti.VarInfo(
