@@ -43,7 +43,7 @@ assuming parity from shared arithmetic helpers.
 | `keys.parse_fingerprint`, `get_public_key`, `fingerprints_for_family` | Family/key lookup; unknown-key errors | `tests/test_v1_session_key.py`; the 25 keys in `tests/fixtures/family0/public_keys.json` |
 | `handshake.authenticate_real_plc` | Blob construction + SessionKey return boundary | `tests/test_v1_session_key_handshake.py` (both complete upstream vectors) and the recorded authentications in `tests/test_v1_session_key_seed.py` |
 | `real_plc.authenticator.RealPlcAuthenticator` | Metadata, seed, challenge/key2 encryption, checksum | Deterministic entropy sequence in the complete blob vectors |
-| `key_derivation.derive_session_key` | HMAC(key2[:24], fingerprint(challenge) + challenge[2:18])[:24] | Complete SessionKey vectors and fingerprint regressions |
+| `key_derivation.derive_session_key` | HMAC(key2[:24], fingerprint(challenge) + challenge[2:18])[:24]; not used with `blob_key_signs`, where key2 is the session key | Complete SessionKey vectors and fingerprint regressions |
 | `legitimation` | Post-setup challenge solution, distinct from initial key derivation | `tests/test_v1_session_key_legitimation.py`; connection's 303/1846 exchange |
 | `real_plc.curve`, `real_plc.seed` | Seed and blob keys: x-only ECDH and PRESENT-80 | `tests/test_v1_session_key_curve.py`: domain parameters, the ladder against Transform7's recorded values on every catalogue key, upstream Transform7 vectors, recorded seeds and carry cases; `tests/test_v1_session_key_seed.py`: PRESENT-80 vectors and the encoded ports' recorded answers |
 | `real_plc.fingerprint` | Challenge fingerprint | `tests/test_v1_session_key_fingerprint.py`: 164 recorded gate-network answers |

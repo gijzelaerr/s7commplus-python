@@ -135,6 +135,9 @@ pluggable authenticator interface already exists.
 - Blob generated but SetupSession rejected: compare the 1830/306 request layout,
   public-key family, and PLC response return value before looking at the
   cryptographic modules.
+- Setup accepted but the first request reset on an S7-1200 that advertises no key
+  id (CPU 1215C FW V4.0, #299): it verifies frames with the blob's key (key2),
+  not the derived session key. `SessionCore._blob_key_signs` selects this.
 - Setup accepted but later request rejected: distinguish activation,
   legitimation, IntegrityId, V3 frame/HMAC, and fragmented-response verification.
   The address-303 challenge is distinct from the CreateObject challenge.

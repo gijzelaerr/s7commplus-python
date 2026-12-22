@@ -56,7 +56,8 @@ SCHEDULE_CASES: dict[str, tuple[Optional[float], bool, bool, KeyFamily]] = {
 }
 
 
-def _authenticate(challenge: bytes, public_key: bytes, family: KeyFamily) -> tuple[bytes, bytes]:
+def _authenticate(challenge: bytes, public_key: bytes, family: KeyFamily, blob_key_signs: bool) -> tuple[bytes, bytes]:
+    assert not blob_key_signs
     return bytes([int(family) & 0xFF]) + challenge + bytes(200), NEW_KEY
 
 

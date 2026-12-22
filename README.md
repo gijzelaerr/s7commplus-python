@@ -68,8 +68,8 @@ props.db_kind, props.db_type_name  # e.g. "instance" and "Motor": global, instan
 client.block_properties("Motor", block_type="FB")  # FBs, FCs and OBs too
 ```
 
-Some older PLCs advertise only their SessionKey family instead of a complete
-public-key fingerprint. `Client` and `AsyncClient` try the bounded set of
+Some older PLCs advertise only their SessionKey family, or no key at all,
+instead of a complete public-key fingerprint. `Client` and `AsyncClient` try the bounded set of
 bundled keys from that family on fresh sessions and cache the confirmed key
 for the PLC. Set `allow_legacy_key_fallback=False` on `connect()` when key
 probing must be disabled.
