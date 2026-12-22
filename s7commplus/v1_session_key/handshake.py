@@ -19,6 +19,7 @@ def authenticate_real_plc(
     challenge: bytes,
     public_key: bytes,
     key_family: KeyFamily,
+    blob_key_signs: bool = False,
 ) -> tuple[bytes, bytes]:
     """Build the encrypted blob and derive the session key.
 
@@ -26,6 +27,9 @@ def authenticate_real_plc(
         challenge: 20-byte PLC challenge from the CreateObject response.
         public_key: 40-byte PLC public key.
         key_family: KeyFamily.S7_1200 or KeyFamily.S7_1500.
+        blob_key_signs: Return the key inside the blob (key2) as the session
+            key instead of deriving one from it. A CPU 1215C on FW V4.0
+            verifies its frames with key2 and resets on the derived key.
 
     Returns:
         (encrypted_blob, session_key) — 180-byte blob and 24-byte key.
@@ -43,7 +47,7 @@ def authenticate_real_plc(
     auth.encrypt_final_block(bv[offset:])
 
     key2 = auth.extract_key2()
-    session_key = derive_session_key(key2, challenge)
+    session_key = key2[:24] if blob_key_signs else derive_session_key(key2, challenge)
 
     return bytes(blob), session_key
 
@@ -63,8 +67,12 @@ def authenticate_plcsim(challenge: bytes, public_key: bytes) -> tuple[bytes, byt
     return authenticate(challenge, public_key)
 
 
-def authenticate_session_key(challenge: bytes, public_key: bytes, key_family: KeyFamily) -> tuple[bytes, bytes]:
-    """Build the blob and session key for any supported key family."""
+def authenticate_session_key(
+    challenge: bytes, public_key: bytes, key_family: KeyFamily, blob_key_signs: bool = False
+) -> tuple[bytes, bytes]:
+    """Build the blob and session key for any supported key family (``blob_key_signs``: see `authenticate_real_plc`)."""
     if key_family == KeyFamily.PLCSIM:
         return authenticate_plcsim(challenge, public_key)
+    if blob_key_signs:
+        return authenticate_real_plc(challenge, public_key, key_family, blob_key_signs=True)
     return authenticate_real_plc(challenge, public_key, key_family)

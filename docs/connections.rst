@@ -87,6 +87,11 @@ determine it. The following combinations have been reported on real hardware:
      - V4.2
      - V1, legacy SessionKey
      - Validated (sync and async, reads and browse; writes untested)
+   * - S7-1200 CPU 1215C (6ES7 215-1HG40-0XB0)
+     - V4.0
+     - V1, legacy SessionKey (key family 01, no key id advertised)
+     - Validated (sync and async, symbolic reads and browse; writes, passwords and SessionKey renewal untested).
+       Its frames are signed with the key sent in the SecurityKey rather than one derived from it (#299)
    * - S7-1500 CPU 1512C-1 PN (6ES7 512-1CK00-0AB0)
      - V2.5
      - V1, legacy SessionKey

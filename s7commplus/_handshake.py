@@ -159,8 +159,10 @@ def _patch_plcsim_server_session_version(struct_bytes: bytes) -> bytes:
     return bytes(out)
 
 
-def _generate_session_key_blob(challenge: bytes, fingerprint: str) -> Optional[tuple[bytes, bytes, bytes, KeyFamily]]:
-    """Build the SecurityKey blob for ``fingerprint``'s public key.
+def _generate_session_key_blob(
+    challenge: bytes, fingerprint: str, blob_key_signs: bool = False
+) -> Optional[tuple[bytes, bytes, bytes, KeyFamily]]:
+    """Build the SecurityKey blob for ``fingerprint``'s public key (``blob_key_signs``: see `authenticate_real_plc`).
 
     Returns ``(blob, session_key, public_key, family)``, or ``None`` when the
     key is unknown or the blob cannot be built.
@@ -176,7 +178,7 @@ def _generate_session_key_blob(challenge: bytes, fingerprint: str) -> Optional[t
 
         from .v1_session_key.handshake import authenticate_session_key
 
-        blob, session_key = authenticate_session_key(challenge, public_key, family)
+        blob, session_key = authenticate_session_key(challenge, public_key, family, blob_key_signs)
         logger.info(f"SessionKey auth blob generated with key {fingerprint} ({len(blob)} bytes)")
         return blob, session_key, public_key, family
 

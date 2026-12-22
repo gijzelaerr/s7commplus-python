@@ -218,7 +218,7 @@ def _version(device: bytes) -> bytes:
 
 
 S7_1500_V18 = _version(b"1;6ES7 512-1SK01-0AB0;V1.8")
-S7_1200_V41 = _version(b"1;6ES7 215-1AG40-0XB0 ;V4.1")
+S7_1200_V40 = _version(b"1;6ES7 215-1HG40-0XB0 ;V4.0")
 
 
 def _unadvertised_connection(version: bytes, challenge: bytes | None = bytes(20)) -> S7CommPlusConnection:
@@ -252,7 +252,7 @@ def test_s7_1500_without_a_key_id_probes_family_00() -> None:
 @pytest.mark.parametrize(
     "version, challenge",
     [
-        (S7_1200_V41, bytes(20)),  # only the S7-1500 case has been seen
+        (S7_1200_V40, None),
         (S7_1500_V18, None),  # no challenge: a plain V1 session
     ],
 )
@@ -263,6 +263,17 @@ def test_other_sessions_without_a_key_id_do_not_probe(version: bytes, challenge:
     connection.connect()
 
     connection._setup_session.assert_called_once()
+
+
+def test_s7_1200_without_a_key_id_probes_family_01() -> None:
+    """A CPU 1215C on FW V4.0 sends a challenge but no key id; TIA uses a family-01 key (#299)."""
+    connection = _unadvertised_connection(S7_1200_V40)
+
+    with pytest.raises(FamilyOnlyFingerprintError) as error:
+        connection.connect()
+
+    assert error.value.family == KeyFamily.S7_1200
+    connection._setup_session.assert_not_called()
 
 
 def test_tls_session_without_a_key_id_does_not_probe() -> None:
