@@ -102,13 +102,22 @@ class TestTreeCatalog:
         assert [tag.name for tag in catalog.members("DB1.a")] == ["DB1.a.b", "DB1.a.c"]
         assert catalog.resolve("DB1.a.b").lids == (1,)
 
+    def test_a_poll_looks_each_name_up_in_the_tree_once(self) -> None:
+        catalog = SymbolCatalog._from_tree(tree_of(("DB1.Motor.Speed", "8A0E0001.A.2", Softdatatype.REAL)))
+        assert catalog._tree is not None
+        with patch.object(catalog._tree, "resolve", wraps=catalog._tree.resolve) as lookup:
+            for _ in range(3):
+                assert catalog.resolve("DB1.Motor.Speed").name == "DB1.Motor.Speed"
+        lookup.assert_called_once_with("DB1.Motor.Speed")
+        assert (len(catalog), len(list(catalog)), len(catalog.members("DB1"))) == (1, 1, 1)
+
 
 class TestNamedTagIO:
     def test_resolve_catalog_is_cached(self) -> None:
         client = S7CommPlusClient()
         client._browse_layout = MagicMock(return_value=_layout())  # type: ignore[method-assign]
 
-        assert client.resolve_tag("DB1.Motor.Speed") == client.resolve_tag("DB1.Motor.Speed")
+        assert client.resolve_tag("DB1.Motor.Speed") is client.resolve_tag("DB1.Motor.Speed")
         client._browse_layout.assert_called_once()
 
     def test_read_tags_returns_per_item_results(self) -> None:

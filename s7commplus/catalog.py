@@ -231,6 +231,7 @@ class SymbolCatalog:
 
     def __init__(self, tags: list[SymbolicTag]) -> None:
         self._tree: SymbolTree | None = None
+        # Every tag, or with a tree each tag that resolve() has looked up.
         self._tags: dict[str, SymbolicTag] = {}
         for tag in tags:
             if tag.name in self._tags:
@@ -271,12 +272,12 @@ class SymbolCatalog:
             return []
 
     def resolve(self, name: str) -> SymbolicTag:
-        if self._tree is not None:
-            return _tag(self._tree.resolve(name))
-        try:
-            return self._tags[name]
-        except KeyError as exc:
-            raise KeyError(f"Unknown symbolic tag: {name!r}") from exc
+        tag = self._tags.get(name)
+        if tag is None:
+            if self._tree is None:
+                raise KeyError(f"Unknown symbolic tag: {name!r}")
+            tag = self._tags[name] = _tag(self._tree.resolve(name))
+        return tag
 
     def __len__(self) -> int:
         return self._tree.count() if self._tree is not None else len(self._tags)
