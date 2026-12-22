@@ -397,7 +397,6 @@ class _ReplyWait:
 _S7_1200_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 21\d-")
 # An S7-1500 CPU order number, the SP and F variants included: 6ES7 51x-... or SIPLUS 6AG1 51x-...
 _S7_1500_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 51\d-")
-_S7_1200_ORDER_NUMBER = re.compile(r"(?:^|;)\s*(?:6ES7|6AG1) 21\d-")
 
 
 def _alarm_texts_and_domain_filter(family: Optional[KeyFamily], server_session_version: Optional[bytes] = None) -> bool:
