@@ -1,6 +1,131 @@
 CHANGES
 =======
 
+0.10.0 (2026-12-23)
+-------------------
+
+An S7-1200 on FW V4.0 connects, and so do password logins on every S7-1200 G2.
+Both clients take a user name for the PLC's local users (UMAC), read the station
+name and network parameters, and tell instance, UDT and technology object data
+blocks apart. Block names with letters such as ß are read correctly, and the
+offsets of Bools in data blocks are fixed. The emulator behaves much more like a
+real PLC.
+
+### Upgrading from 0.9.0
+
+Most applications need no changes. Check the following if you use them:
+
+* `browse()` reports other bit offsets for Bools that are top-level members of a
+  data block; the old ones could point at the wrong bit. Code that stored them
+  should browse again (#310).
+* `list_datablocks()`, `program_objects()` and `browse()` include technology
+  object data blocks, such as a SpeedAxis (#324).
+* `knowhow_protected` in `program_objects()` was `True` for every block. It is
+  now `True` only for blocks that are protected (#324).
+* The emulator's `register_db()` and `DataBlock.add_variable()` raise
+  `ValueError` for a bit offset on a type other than Bool, a byte offset over
+  65535, a name over 255 bytes in UTF-8, or a block whose type info clashes with
+  one registered with `register_symbolic_db()` (#301).
+* The VLQ decoders raise `TypeError` instead of `ValueError` for a float
+  `offset` with an empty buffer (#282).
+
+### New features
+
+* `connect()` on both clients takes a keyword-only `username` for a login of the
+  PLC's local user management (UMAC). It needs `password` and TLS, and
+  `reconnect()` and `auto_reconnect` use it again. A PLC that supports only the
+  legacy exchange raises `S7ConnectionError` instead of logging in with the
+  password alone; `authenticate(password, username)` does the same (#302).
+* `get_station_name()` and `get_network_parameters()` on both clients return the
+  CPU's station name and a `NetworkParameters` with the IP address, subnet mask,
+  router and PROFINET device name of the first interface (#298, #323).
+* `block_properties()` reads FBs, FCs and OBs with `block_type="FB"`, `"FC"` or
+  `"OB"`. `BlockProperties` gains `block_type`, `db_kind`, `db_type_name`,
+  `db_type_number`, `datablock_type` and `type_info_rid`, and the new
+  `DataBlockKind` tells global, instance, UDT-typed and technology object data
+  blocks apart (#303, #324).
+* `list_datablocks()` and `program_objects()` entries carry `type_info_rid` and
+  `db_kind` (#297, #316).
+* Command line: `--username` and `S7COMMPLUS_USERNAME` log in as a user, with a
+  password prompt when none is given (#302). `--timeout` sets the time for the
+  connection setup (#304), and `--connection-type` the client role to connect as,
+  `hmi`, `es` or `pg` (#312).
+* `devices.device_name()` and `device_family()` know every CPU in TIA Portal
+  V21.1's catalog (#327).
+* Encoding and decoding are faster: polling 20 tags with `read_tags()` takes
+  about 60% less client CPU for building and parsing (#282). `browse()` and
+  `refresh_tag_catalog()` look up each type once instead of once per array
+  element, and `typeinfo.SymbolTree` resolves, lists and counts names without
+  expanding arrays (#331, #332).
+
+### Bug fixes and hardening
+
+* An S7-1200 on FW V4.0 that advertises no public key connects. Checked read-only
+  on a CPU 1215C (6ES7 215-1HG40-0XB0) (#299, #335).
+* Password legitimation works for the S7-1200 G2 CPUs whose order numbers do not
+  end in `50-0XB0` (CPU 1216C and 1217C G2 and every SIPLUS G2) and for SIPLUS
+  RAIL CPUs (`6AG2`). They connected without the password being sent (#327).
+* Password legitimation also picks a mode for SINUMERIK ONE order numbers
+  starting with `6FC5 317`, treated as an S7-1500. Not yet confirmed on a device
+  (#266, #281).
+* `connect(password=...)` without TLS no longer fails on an S7-1500 that reports
+  the session as already legitimized, such as a CPU 1517-3 PN/DP FW V3.1 without
+  access protection. The password is then not sent, and a warning says so if the
+  PLC still restricts access (#34, #277).
+* `authenticate()` with the right password works after a refused one on the same
+  connection, on firmware with the new legitimation (#308).
+* A PLC that advertises only its key family (`"00"` or `"01"`) is probed with
+  that family's bundled keys when `allow_legacy_key_fallback` is set, instead of
+  failing (#321).
+* Block names that a PLC sends in UTF-8, such as `Fußbodenheizung1_DB` from an
+  S7-1200, are no longer read as Latin-1 in `list_datablocks()`,
+  `program_objects()`, `browse()` and `get_comments()`. `block_properties()`
+  falls back to Latin-1 for names that are not UTF-8 (#325, #326).
+* `browse()` reports the right bit offsets for a Bool that is a top-level member
+  of a data block (#310).
+* On a V1 SessionKey session the protection level of a CPU 1214C FW V4.2 is
+  reported, and a refused protection-level, legitimation, renewal,
+  identification or clock read reports the PLC's return value instead of an
+  IntegrityId (#293).
+* A notification that arrives during a SessionKey renewal no longer closes the
+  session with an integrity error (#317).
+* `resubscribe()` no longer forgets a subscription it could not restore, and
+  `resubscribe()` and `delete_subscription()` no longer mix up subscriptions when
+  a PLC reuses an id after a reconnect. `SubscriptionRegistry.mark_restored()`
+  also accepts the `SubscriptionSpec` (#317, #318).
+* `refresh_caches_if_program_changed()` no longer browses again on every call
+  when the PLC leaves out the modification time of more than one block's type
+  information (#309).
+* `server_session_roles` reports the roles when the PLC sends them without the
+  Role attribute (#309).
+* `get_cpu_state()` reads the operating state of S7-1500 CPUs with FW V1.8, which
+  set flag 0x80 on their values. Subscription notifications decode arrays of
+  BLOBs, and `block_properties()` steps over relations inside a block (#307).
+* `parse_alarm_notification()` reports the change counter that follows a
+  timestamp, not 0 (#306).
+* Type-safe BLOBs with flags 0 are read, so a full EXPLORE of the CPU object
+  works on an S7-1200 FW V4.7 and S7-1500s on FW V2.9 and V4.1 (#322).
+
+### Server emulator
+
+* Data subscriptions work against the emulator: `create_subscription()`,
+  notifications on changes, credits and `delete_subscription()`. Alarm
+  subscriptions are refused (#294).
+* `browse()` and reads and writes by name work on blocks registered with
+  `register_db()`, which also takes `(type_name, byte_offset, bit_offset)` for a
+  Bool (#291, #301). A STRING or WSTRING read by name comes back as an array, as
+  a PLC sends it (#301).
+* It can act as a password-protected PLC over TLS, with the new `Server`
+  arguments `device_string`, `protection_level`, `password`, `username` and
+  `legitimated_level` (#285).
+* `classic_handler` hands classic S7 connections on the same port to another
+  server, for example python-snap7's, with `s7commplus.server.forward_to()`
+  (#283).
+* Data blocks can be registered with `read_only=True` (#290), and
+  `register_program_object()` takes a block `number` (#303).
+* Replies end with the IntegrityId and fill bytes a real PLC sends, on TLS and
+  SessionKey sessions (#284, #286, #288, #289, #292).
+
 0.9.0 (2026-12-09)
 ------------------
 
