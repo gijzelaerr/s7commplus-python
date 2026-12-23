@@ -823,12 +823,12 @@ class SessionCore:
             return None
 
         # A candidate key is used whether or not the PLC advertised one: an S7-1500
-        # on FW V1.8 advertises none (see `_unadvertised_key_family`).
+        # on FW V1.8 and an S7-1200 on FW V4.0 advertise none (see `_unadvertised_key_family`).
         fingerprint = self._session_key_fingerprint_override or self._public_key_fingerprint
         if fingerprint is None:
             logger.debug("SessionKey auth: no public key fingerprint captured")
             return None
-        result = _generate_session_key_blob(self._session_challenge, fingerprint)
+        result = _generate_session_key_blob(self._session_challenge, fingerprint, self._blob_key_signs)
         if result is None:
             return None
         blob, session_key, self._v1_session_key_public_key, self._v1_session_key_family = result
@@ -861,12 +861,15 @@ class SessionCore:
         then sends a SessionKey for the S7-1500 key ``00:181B7B0847D11694``,
         which the PLC accepts (capture of 2026-11-30), and so does
         this client. The family comes from the order number in the
-        ServerSessionVersion. Only the S7-1500 is covered, since only that has
-        been seen; an S7-1200 without a key id keeps failing as before.
+        ServerSessionVersion.
+
+        A CPU 1215C (6ES7 215-1HG40-0XB0) on FW V4.0 does the same (#299). TIA
+        Portal sends it a SessionKey for the S7-1200 key ``01:BD426B091F08731A``
+        (capture of 2026-12-22); see `_blob_key_signs` for what else differs.
 
         Returns:
-            0x00 for an S7-1500 on a V1 session without TLS that advertised no
-            key, otherwise None.
+            0x00 for an S7-1500 and 0x01 for an S7-1200 on a V1 session
+            without TLS that advertised no key, otherwise None.
         """
         if (
             self._tls_active
@@ -878,7 +881,21 @@ class SessionCore:
         device = extract_session_version_string(self._server_session_version)
         if device is not None and _S7_1500_ORDER_NUMBER.search(device):
             return 0x00
+        if device is not None and _S7_1200_ORDER_NUMBER.search(device):
+            return 0x01
         return None
+
+    @property
+    def _blob_key_signs(self) -> bool:
+        """Whether the key inside the SecurityKey blob signs the V3 frames itself.
+
+        Other PLCs derive the signing key from it and the challenge. A CPU
+        1215C on FW V4.0, an S7-1200 that advertises no key id, resets the
+        connection on the first frame signed that way and answers one signed
+        with the blob's key (#299). Seen on that one CPU; an S7-1200 on FW
+        V4.2 advertises its key and accepts the derived one.
+        """
+        return self._unadvertised_key_family() == KeyFamily.S7_1200
 
     def _encode_security_key_struct(self, blob: bytes, session_key: bytes) -> bytes:
         """Encode the SecurityKey struct for this connection's public key and family."""
@@ -915,7 +932,8 @@ class SessionCore:
             self._session_id,
             seq_num,
             server_session_version,
-            self._protocol_version,
+            # TIA Portal sends the V2 ObjectQualifier; FW V4.0 is only tested with it.
+            ProtocolVersion.V2 if security_key is not None and self._blob_key_signs else self._protocol_version,
             security_key,
         )
         logger.debug("=== SetupSession === sending (%d bytes): %s", len(frame), _HexDump(frame))
@@ -1542,7 +1560,9 @@ class SessionCore:
         challenge = _parse_get_var_substreamed_response(challenge_reply)
         if len(challenge) != 20:
             raise S7ConnectionError(f"SessionKey renewal returned an unexpected {len(challenge)}-byte challenge")
-        blob, new_session_key = authenticate_session_key(challenge, self._v1_session_key_public_key, self._v1_session_key_family)
+        blob, new_session_key = authenticate_session_key(
+            challenge, self._v1_session_key_public_key, self._v1_session_key_family, self._blob_key_signs
+        )
         security_key = self._encode_security_key_struct(blob, new_session_key)
         payload = _build_set_variable_payload(self._session_id, LegitimationId.SESSION_SETUP_LEGITIMATION, security_key)
         return payload, new_session_key
