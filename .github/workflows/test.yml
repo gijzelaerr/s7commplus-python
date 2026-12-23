@@ -66,7 +66,7 @@ jobs:
   # Differential checks against s7commplus-lean, the Lean model with machine-checked codec
   # properties: its client runs against this emulator, and its fuzzer feeds the same random
   # frames to both decoders (an accepted frame must decode to the same value in both). This is
-  # evidence, not a proof of the Python code. Re-pin when s7commplus-lean changes.
+  # evidence, not a proof of the Python code. Re-pin when s7commplus-lean is released.
   lean-conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: gijzelaerr/s7commplus-lean
-          ref: 3e14fd1cf500da9cba377fac88dd60646109842d
+          ref: f03536984728b1e84382931eb06e6e45d1f9f830  # v0.3.0
           path: s7commplus-lean
           persist-credentials: false
       - uses: leanprover/lean-action@v1
