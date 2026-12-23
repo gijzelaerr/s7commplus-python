@@ -1514,9 +1514,13 @@ def test_a_random_program_resolves_every_tag_by_name(graph: tuple[list["ti.Node"
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(_type_graphs(names=["a", "b", "c", "x]", "ä"], root_names=["DB1", "DB2", "DB3"], unique=True))
-def test_a_random_program_of_plain_names_is_looked_up_in_its_tree(graph: tuple[list["ti.Node"], list["ti.PObject"]]) -> None:
+@given(
+    _type_graphs(names=["a", "b.c", "b.d", "c[0]", "x]", "ä"], root_names=["DB1", "DB2.a", "DB2.b", "DB3[0]", ""], unique=True)
+)
+def test_a_random_program_with_no_name_inside_another_is_looked_up_in_its_tree(
+    graph: tuple[list["ti.Node"], list["ti.PObject"]],
+) -> None:
     roots, type_objects = graph
-    assert ti.SymbolTree(roots, type_objects)._plain_names()  # so its catalog indexes no tag
+    assert ti.SymbolTree(roots, type_objects)._one_path_per_name()  # so its catalog indexes no tag
     ti.build_tree(roots, type_objects)
     assert_tree_matches_flat_list(roots, type_objects)

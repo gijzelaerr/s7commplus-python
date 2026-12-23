@@ -246,11 +246,11 @@ class SymbolCatalog:
     def _from_tree(cls, tree: SymbolTree) -> "SymbolCatalog":
         """The catalog of ``tree``'s tags, equal to :meth:`from_browse` of the same program.
 
-        When a name holds ``.`` or ``[``, or two siblings share a name, two paths can give one tag
-        name, and a tag name can continue inside a member's name. Such a program is indexed tag by
-        tag, as :meth:`from_browse` does, which refuses a repeated tag name.
+        When two siblings share a name, or one's name goes on from another's (``a.b`` beside ``a``),
+        two paths can give one tag name. Such a program is indexed tag by tag, as :meth:`from_browse`
+        does, which refuses a repeated tag name.
         """
-        if not tree._plain_names():
+        if not tree._one_path_per_name():
             return cls([_tag(info) for info in tree.iter_leaves()])
         catalog = cls([])
         catalog._tree = tree
@@ -264,12 +264,7 @@ class SymbolCatalog:
         """
         if self._tree is None:
             return [tag for tag in self._tags.values() if values._is_member(name, tag.name)]
-        if not name:
-            return []  # a tree-backed catalog has no root named ""
-        try:
-            return [_tag(info) for info in self._tree.iter_leaves(name) if values._is_member(name, info.name)]
-        except KeyError:
-            return []
+        return [_tag(info) for info in self._tree._iter_inside(name)]
 
     def resolve(self, name: str) -> SymbolicTag:
         tag = self._tags.get(name)

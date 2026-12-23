@@ -91,6 +91,14 @@ class TestTreeCatalog:
         with pytest.raises(ValueError, match="Duplicate symbolic tag name: 'DB1.x'"):
             SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
 
+    def test_a_member_named_as_an_element_of_its_sibling_is_refused(self) -> None:
+        array = OffsetInfo(code=9, array_lower_bound=0, array_element_count=2)
+        array.is_1dim = True
+        b = VartypeListElement(lid=1, softdatatype=int(Softdatatype.INT), offset_info=array)
+        objects = [PObject(relation_id=1, vartype_list=[b, _int(2)], varname_list=["b", "b[0]"])]
+        with pytest.raises(ValueError, match=r"Duplicate symbolic tag name: 'DB1.b\[0\]'"):
+            SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
+
     def test_a_member_name_holding_a_dot_is_a_member_of_its_first_part(self) -> None:
         struct = OffsetInfo(code=12, relation_id=2, has_relation=True)
         a = VartypeListElement(lid=2, softdatatype=int(Softdatatype.STRUCT), offset_info=struct)
@@ -101,6 +109,29 @@ class TestTreeCatalog:
         catalog = SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
         assert [tag.name for tag in catalog.members("DB1.a")] == ["DB1.a.b", "DB1.a.c"]
         assert catalog.resolve("DB1.a.b").lids == (1,)
+
+    def test_clock_memory_names_are_looked_up_in_the_tree(self) -> None:
+        """TIA names four of the clock memory bits with a dot. None starts another name, so no tag is indexed."""
+        names = [
+            "Clock_10Hz",
+            "Clock_5Hz",
+            "Clock_2.5Hz",
+            "Clock_2Hz",
+            "Clock_1.25Hz",
+            "Clock_1Hz",
+            "Clock_0.625Hz",
+            "Clock_0.5Hz",
+        ]
+        objects = [PObject(relation_id=1, vartype_list=[_int(i) for i in range(1, 9)], varname_list=names)]
+        catalog = SymbolCatalog._from_tree(SymbolTree([_db("MArea", 1)], objects))
+        assert catalog._tree is not None
+        assert catalog._tags == {}
+        assert [tag.name for tag in catalog] == [f"MArea.{name}" for name in names]
+        assert catalog.resolve("MArea.Clock_2.5Hz").lids == (3,)
+        assert [tag.name for tag in catalog.members("MArea")] == [f"MArea.{name}" for name in names]
+        # As in a flat catalog, a name's part before a "." has the rest as its members.
+        assert [tag.name for tag in catalog.members("MArea.Clock_0")] == ["MArea.Clock_0.625Hz", "MArea.Clock_0.5Hz"]
+        assert catalog.members("MArea.Clock_2.5Hz") == catalog.members("MArea.Clock_5") == []
 
     def test_a_poll_looks_each_name_up_in_the_tree_once(self) -> None:
         catalog = SymbolCatalog._from_tree(tree_of(("DB1.Motor.Speed", "8A0E0001.A.2", Softdatatype.REAL)))
