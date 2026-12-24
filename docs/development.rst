@@ -17,6 +17,10 @@ Applications should instead install the stable release from `PyPI
    . .venv/bin/activate
    python -m pip install -e '.[test,docs]' build twine
 
+Building the documentation needs Python 3.13 or newer; on older versions the
+``docs`` extra installs nothing. The library and its tests also run on older
+Pythons.
+
 Run the complete checks
 -----------------------
 

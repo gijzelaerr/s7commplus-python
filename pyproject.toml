@@ -31,9 +31,10 @@ s7commplus = "s7commplus.cli:main"
 
 [project.optional-dependencies]
 test = ["pytest<9.3", "pytest-asyncio", "pytest-bdd>=9.0.1,<10", "pytest-cov", "hypothesis", "mypy", "ruff"]
-# Python 3.11.5+ only: soupsieve (via furo) has no fixed release for older
-# Pythons, and every docs build (CI, release, Read the Docs) uses a newer one.
-docs = ["sphinx>=7.2; python_full_version >= '3.11.5'", "furo>=2024.8.6; python_full_version >= '3.11.5'"]
+# Python 3.13+ only: docutils 0.23.1, which fixes two security issues, needs
+# Sphinx 9.2, which needs Python 3.13. Every docs build (CI, release, Read the
+# Docs) uses 3.13 or newer.
+docs = ["sphinx>=9.2; python_version >= '3.13'", "docutils>=0.23.1; python_version >= '3.13'", "furo>=2024.8.6; python_version >= '3.13'"]
 
 [project.urls]
 Homepage = "https://github.com/gijzelaerr/s7commplus-python"
