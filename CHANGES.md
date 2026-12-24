@@ -1,6 +1,20 @@
 CHANGES
 =======
 
+0.10.1 (2026-12-24)
+-------------------
+
+`refresh_tag_catalog()` handles programs with large arrays without using memory
+for every array element. No application changes are needed.
+
+* `refresh_tag_catalog()` builds a catalog that looks names up in the program's
+  type graph, so a large array costs no catalog entry per element. `resolve()`,
+  `members()`, `len()` and iteration give the same tags as before. A program
+  where two paths can give one tag name, such as a member `a.b` beside a struct
+  `a`, is still indexed tag by tag (#338).
+* The `docs` extra now needs Python 3.13 or newer; on older versions it installs
+  nothing. The library itself still supports the same Python versions (#339).
+
 0.10.0 (2026-12-23)
 -------------------
 
