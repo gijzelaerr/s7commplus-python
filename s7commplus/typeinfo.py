@@ -1119,6 +1119,17 @@ class SymbolNode:
     has_children: bool
 
 
+def _goes_on(name: str, start: str) -> bool:
+    """Whether ``name`` is ``start`` followed by a ``.`` or a ``[``, and more."""
+    return name.startswith((start + ".", start + "["))
+
+
+def _names_meet(siblings: list[str]) -> bool:
+    """Whether two siblings share a name, or one's name goes on from another's with ``.`` or ``[``."""
+    names = set(siblings)
+    return len(names) < len(siblings) or any(name[:i] in names for name in names for i, char in enumerate(name) if char in ".[")
+
+
 class SymbolTree:
     """The tags of a program, found from its type objects without expanding arrays.
 
@@ -1191,6 +1202,58 @@ class SymbolTree:
         cursors = [_start(root) for root in self._roots] if not path else [self._locate(path)]
         for cursor in cursors:
             yield from _iter_leaves(cursor, self._children_of)
+
+    def _one_path_per_name(self) -> bool:
+        """Whether no name can be reached by two paths, so no two tags share a name.
+
+        It holds when no two siblings (roots, or members of one type) share a name, and no sibling's name
+        goes on from another's with ``.`` or ``[``, as ``a.b`` does from ``a``. A name that holds ``.``
+        or ``[`` is no fault by itself. Each type is checked once, without expanding arrays.
+        """
+        if _names_meet([root.name for root in self._roots]):
+            return False
+        seen: set[int] = set()
+        nodes = list(self._roots)
+        while nodes:
+            node = nodes.pop()
+            member_type = _member_type(node, self._index)
+            if member_type is None:
+                if _element_count(node):
+                    nodes.append(_child(node, 0, self._index))  # every element has the same type
+                continue
+            if member_type.relation_id in seen:
+                continue
+            seen.add(member_type.relation_id)
+            if _names_meet([name for name, at in self._names(member_type).items() for _ in at]):
+                return False
+            nodes.extend(_member_node(member_type, i) for i in range(len(member_type.vartype_list)))
+        return True
+
+    def _iter_inside(self, path: str) -> Iterator[VarInfo]:
+        """The readable tags whose name goes on from ``path`` with ``.`` or ``[``, in :func:`build_flat_list` order.
+
+        ``path`` can end inside a name: ``a.b`` lies inside ``DB.a``. The program must have one path per
+        name (:meth:`_one_path_per_name`).
+        """
+        for root in self._roots:
+            if _goes_on(root.name, path):
+                yield from _iter_leaves(_start(root), self._children_of)
+            elif root.name == path or _goes_on(path, root.name):
+                yield from self._inside(_start(root), path, len(root.name))
+
+    def _inside(self, cursor: _Cursor, path: str, pos: int) -> Iterator[VarInfo]:
+        if pos == len(path):
+            for child in self._children_of(cursor.node):
+                yield from _iter_leaves(_descend(cursor, child), self._children_of)
+            return
+        for child, end in self._steps(cursor.node, path, pos):
+            yield from self._inside(_descend(cursor, child), path, end)
+        member_type = _member_type(cursor.node, self._index)
+        if member_type is not None and path[pos] == ".":
+            for name, at in self._names(member_type).items():
+                if _goes_on(name, path[pos + 1 :]):
+                    for i in at:
+                        yield from _iter_leaves(_descend(cursor, _member_node(member_type, i)), self._children_of)
 
     def _children_of(self, node: Node) -> Iterator[Node]:
         return _children(node, self._index)

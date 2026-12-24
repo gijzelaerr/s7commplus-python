@@ -9,7 +9,7 @@ from typing import Any, Optional
 from . import values
 from .codec import PValueArray
 from .protocol import DataType
-from .typeinfo import Softdatatype
+from .typeinfo import Softdatatype, SymbolTree, VarInfo
 
 
 # The scalar PValue type of each softdatatype (``SymbolicTag.datatype``). write_tags()
@@ -197,10 +197,41 @@ class TagResult:
         return self.error is None
 
 
+def _browse_entry(info: VarInfo) -> dict[str, Any]:
+    """The :meth:`Client.browse` entry of one tag, which :meth:`SymbolicTag.from_browse` reads."""
+    try:
+        data_type = Softdatatype(info.softdatatype).name
+    except ValueError:
+        data_type = str(info.softdatatype)
+    return {
+        "name": info.name,
+        "access_sequence": info.access_sequence,
+        "data_type": data_type,
+        "opt_address": info.opt_address,
+        "opt_bitoffset": info.opt_bitoffset,
+        "nonopt_address": info.nonopt_address,
+        "nonopt_bitoffset": info.nonopt_bitoffset,
+        "symbol_crc": info.symbol_crc,
+        "array_dimensions": info.array_dimensions,
+        "string_length": info.string_length,
+    }
+
+
+def _tag(info: VarInfo) -> SymbolicTag:
+    return SymbolicTag.from_browse(_browse_entry(info))
+
+
 class SymbolCatalog:
-    """An in-memory, name-indexed snapshot of PLC browse metadata."""
+    """An in-memory, name-indexed snapshot of PLC browse metadata.
+
+    The catalog that ``refresh_tag_catalog()`` builds looks each name up in the program's
+    :class:`~s7commplus.typeinfo.SymbolTree`, so an array costs no entry per element. Iterating
+    the catalog still makes one tag per element.
+    """
 
     def __init__(self, tags: list[SymbolicTag]) -> None:
+        self._tree: SymbolTree | None = None
+        # Every tag, or with a tree each tag that resolve() has looked up.
         self._tags: dict[str, SymbolicTag] = {}
         for tag in tags:
             if tag.name in self._tags:
@@ -211,22 +242,42 @@ class SymbolCatalog:
     def from_browse(cls, variables: list[dict[str, Any]]) -> "SymbolCatalog":
         return cls([SymbolicTag.from_browse(variable) for variable in variables])
 
+    @classmethod
+    def _from_tree(cls, tree: SymbolTree) -> "SymbolCatalog":
+        """The catalog of ``tree``'s tags, equal to :meth:`from_browse` of the same program.
+
+        When two siblings share a name, or one's name goes on from another's (``a.b`` beside ``a``),
+        two paths can give one tag name. Such a program is indexed tag by tag, as :meth:`from_browse`
+        does, which refuses a repeated tag name.
+        """
+        if not tree._one_path_per_name():
+            return cls([_tag(info) for info in tree.iter_leaves()])
+        catalog = cls([])
+        catalog._tree = tree
+        return catalog
+
     def members(self, name: str) -> list[SymbolicTag]:
         """The leaf tags inside the struct, UDT, DTL or array ``name``, in catalog order.
 
         ``members("DB.s")`` lists ``DB.s.a`` and ``DB.s.arr[0]`` but not ``DB.sx``.
         It is empty when ``name`` is a leaf or not in the catalog.
         """
-        return [tag for tag in self._tags.values() if values._is_member(name, tag.name)]
+        if self._tree is None:
+            return [tag for tag in self._tags.values() if values._is_member(name, tag.name)]
+        return [_tag(info) for info in self._tree._iter_inside(name)]
 
     def resolve(self, name: str) -> SymbolicTag:
-        try:
-            return self._tags[name]
-        except KeyError as exc:
-            raise KeyError(f"Unknown symbolic tag: {name!r}") from exc
+        tag = self._tags.get(name)
+        if tag is None:
+            if self._tree is None:
+                raise KeyError(f"Unknown symbolic tag: {name!r}")
+            tag = self._tags[name] = _tag(self._tree.resolve(name))
+        return tag
 
     def __len__(self) -> int:
-        return len(self._tags)
+        return self._tree.count() if self._tree is not None else len(self._tags)
 
     def __iter__(self) -> Iterator[SymbolicTag]:
+        if self._tree is not None:
+            return (_tag(info) for info in self._tree.iter_leaves())
         return iter(self._tags.values())

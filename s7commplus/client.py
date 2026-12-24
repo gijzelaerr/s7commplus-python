@@ -79,7 +79,7 @@ from .codec import (
     parse_or_raise_for_return_value,
     skip_typed_value,
 )
-from .catalog import SymbolCatalog, SymbolicTag, TagResult, _write_type
+from .catalog import SymbolCatalog, SymbolicTag, TagResult, _browse_entry, _write_type
 from .values import assemble, split
 from .connection import (
     FamilyOnlyFingerprintError,
@@ -1532,8 +1532,8 @@ class S7CommPlusClient(_ClientMethods):
 
     def refresh_tag_catalog(self) -> SymbolCatalog:
         """Browse the PLC and replace the cached symbolic tag catalog."""
-        variables, signature, times = self._browse_layout()
-        self._symbol_catalog = SymbolCatalog.from_browse(variables)
+        tree, signature, times = self._browse_layout()
+        self._symbol_catalog = SymbolCatalog._from_tree(tree)
         # A type-info object that did not answer the filtered EXPLORE stays checked by
         # block list only; recording it again would rebrowse the catalog on every check.
         times = {ti_rid: time for ti_rid, time in times.items() if ti_rid not in self._silent_type_infos}
@@ -2280,10 +2280,10 @@ class S7CommPlusClient(_ClientMethods):
         Returns:
             List of variable info dicts.
         """
-        return self._browse_layout()[0]
+        return [_browse_entry(info) for info in self._browse_layout()[0].iter_leaves()]
 
-    def _browse_layout(self) -> tuple[list[dict[str, Any]], list[tuple[str, int, int]], dict[int, bytes]]:
-        """:meth:`browse`, also returning the block-list signature and type-info modification times."""
+    def _browse_layout(self) -> tuple[typeinfo.SymbolTree, list[tuple[str, int, int]], dict[int, bytes]]:
+        """The program's symbol tree, with the block-list signature and type-info modification times."""
         if self._connection is None:
             raise S7NotConnectedError("Not connected")
 
@@ -2315,29 +2315,9 @@ class S7CommPlusClient(_ClientMethods):
         # reconnect and retry if so.
         type_objects = self._with_reconnect(self._explore_type_info_container)
 
-        # Phase E: recombine type-info with the DB/area nodes and flatten.
-        typeinfo.build_tree(root_nodes, type_objects)
-        variables: list[dict[str, Any]] = []
-        for v in typeinfo.build_flat_list(root_nodes):
-            try:
-                data_type = typeinfo.Softdatatype(v.softdatatype).name
-            except ValueError:
-                data_type = str(v.softdatatype)
-            variables.append(
-                {
-                    "name": v.name,
-                    "access_sequence": v.access_sequence,
-                    "data_type": data_type,
-                    "opt_address": v.opt_address,
-                    "opt_bitoffset": v.opt_bitoffset,
-                    "nonopt_address": v.nonopt_address,
-                    "nonopt_bitoffset": v.nonopt_bitoffset,
-                    "symbol_crc": v.symbol_crc,
-                    "array_dimensions": v.array_dimensions,
-                    "string_length": v.string_length,
-                }
-            )
-        return variables, _block_signature(blocks), _type_info_times(root_nodes, type_objects)
+        # Phase E: recombine type-info with the DB/area nodes.
+        tree = typeinfo.SymbolTree(root_nodes, type_objects)
+        return tree, _block_signature(blocks), _type_info_times(root_nodes, type_objects)
 
     def _read_typeinfo_rid(self, db_rid: int) -> int:
         """Read LID=1 of a DB to get its type-info RID (0 if the DB has no readable value)."""

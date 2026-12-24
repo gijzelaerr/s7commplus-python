@@ -5,12 +5,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from s7commplus.async_client import S7CommPlusAsyncClient
-from s7commplus.catalog import ArrayDimension, SymbolCatalog, SymbolicTag
+from s7commplus.catalog import ArrayDimension, SymbolCatalog, SymbolicTag, _browse_entry
 from s7commplus.client import S7CommPlusClient, _build_multi_symbolic_write_payload
 from s7commplus.error import S7ConnectionError
 from s7commplus.protocol import DataType, ProtocolVersion
-from s7commplus.typeinfo import Softdatatype
+from s7commplus.typeinfo import Node, NodeType, OffsetInfo, PObject, Softdatatype, SymbolTree, VarInfo, VartypeListElement
 from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
+from tests.symbol_tree_check import tree_of
 
 
 def _browse_item(
@@ -32,6 +33,11 @@ def _browse_item(
         "nonopt_address": 20,
         "nonopt_bitoffset": 0,
     }
+
+
+def _layout() -> tuple[object, list[object], dict[int, bytes]]:
+    """What ``_browse_layout`` returns for a program of one tag, ``DB1.Motor.Speed``."""
+    return tree_of(("DB1.Motor.Speed", "8A0E0001.A.2", Softdatatype.REAL)), [], {}
 
 
 class TestSymbolCatalog:
@@ -57,11 +63,90 @@ class TestSymbolCatalog:
         with pytest.raises(ValueError, match="Duplicate symbolic tag"):
             SymbolCatalog.from_browse([_browse_item(), _browse_item()])
 
+    def test_browse_entry_carries_each_field_of_the_tag(self) -> None:
+        info = VarInfo("DB1.s", "8A0E0001.3", int(Softdatatype.STRING), 1, 2, 3, 4, 5, ((6, 7),), 8)
+        entry = {"name": "DB1.s", "access_sequence": "8A0E0001.3", "data_type": "STRING", "string_length": 8}
+        entry |= {"opt_address": 1, "opt_bitoffset": 2, "nonopt_address": 3, "nonopt_bitoffset": 4, "symbol_crc": 5}
+        assert _browse_entry(info) == entry | {"array_dimensions": ((6, 7),)}
+
+
+def _int(lid: int) -> VartypeListElement:
+    return VartypeListElement(lid=lid, softdatatype=int(Softdatatype.INT), offset_info=OffsetInfo(code=8))
+
+
+def _db(name: str, rid: int, access_id: int = 0x8A0E0001) -> Node:
+    return Node(node_type=NodeType.ROOT, name=name, access_id=access_id, relation_id=rid)
+
+
+class TestTreeCatalog:
+    """The catalog that refresh_tag_catalog() builds on the program's SymbolTree."""
+
+    def test_a_name_two_data_blocks_share_is_refused(self) -> None:
+        objects = [PObject(relation_id=rid, vartype_list=[_int(1)], varname_list=["x"]) for rid in (1, 2)]
+        with pytest.raises(ValueError, match="Duplicate symbolic tag name: 'DB1.x'"):
+            SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1), _db("DB1", 2, 0x8A0E0002)], objects))
+
+    def test_a_name_two_members_share_is_refused(self) -> None:
+        objects = [PObject(relation_id=1, vartype_list=[_int(1), _int(2)], varname_list=["x", "x"])]
+        with pytest.raises(ValueError, match="Duplicate symbolic tag name: 'DB1.x'"):
+            SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
+
+    def test_a_member_named_as_an_element_of_its_sibling_is_refused(self) -> None:
+        array = OffsetInfo(code=9, array_lower_bound=0, array_element_count=2)
+        array.is_1dim = True
+        b = VartypeListElement(lid=1, softdatatype=int(Softdatatype.INT), offset_info=array)
+        objects = [PObject(relation_id=1, vartype_list=[b, _int(2)], varname_list=["b", "b[0]"])]
+        with pytest.raises(ValueError, match=r"Duplicate symbolic tag name: 'DB1.b\[0\]'"):
+            SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
+
+    def test_a_member_name_holding_a_dot_is_a_member_of_its_first_part(self) -> None:
+        struct = OffsetInfo(code=12, relation_id=2, has_relation=True)
+        a = VartypeListElement(lid=2, softdatatype=int(Softdatatype.STRUCT), offset_info=struct)
+        objects = [
+            PObject(relation_id=1, vartype_list=[_int(1), a], varname_list=["a.b", "a"]),
+            PObject(relation_id=2, vartype_list=[_int(1)], varname_list=["c"]),
+        ]
+        catalog = SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
+        assert [tag.name for tag in catalog.members("DB1.a")] == ["DB1.a.b", "DB1.a.c"]
+        assert catalog.resolve("DB1.a.b").lids == (1,)
+
+    def test_clock_memory_names_are_looked_up_in_the_tree(self) -> None:
+        """TIA names four of the clock memory bits with a dot. None starts another name, so no tag is indexed."""
+        names = [
+            "Clock_10Hz",
+            "Clock_5Hz",
+            "Clock_2.5Hz",
+            "Clock_2Hz",
+            "Clock_1.25Hz",
+            "Clock_1Hz",
+            "Clock_0.625Hz",
+            "Clock_0.5Hz",
+        ]
+        objects = [PObject(relation_id=1, vartype_list=[_int(i) for i in range(1, 9)], varname_list=names)]
+        catalog = SymbolCatalog._from_tree(SymbolTree([_db("MArea", 1)], objects))
+        assert catalog._tree is not None
+        assert catalog._tags == {}
+        assert [tag.name for tag in catalog] == [f"MArea.{name}" for name in names]
+        assert catalog.resolve("MArea.Clock_2.5Hz").lids == (3,)
+        assert [tag.name for tag in catalog.members("MArea")] == [f"MArea.{name}" for name in names]
+        # As in a flat catalog, a name's part before a "." has the rest as its members.
+        assert [tag.name for tag in catalog.members("MArea.Clock_0")] == ["MArea.Clock_0.625Hz", "MArea.Clock_0.5Hz"]
+        assert catalog.members("MArea.Clock_2.5Hz") == catalog.members("MArea.Clock_5") == []
+
+    def test_a_poll_looks_each_name_up_in_the_tree_once(self) -> None:
+        catalog = SymbolCatalog._from_tree(tree_of(("DB1.Motor.Speed", "8A0E0001.A.2", Softdatatype.REAL)))
+        assert catalog._tree is not None
+        with patch.object(catalog._tree, "resolve", wraps=catalog._tree.resolve) as lookup:
+            for _ in range(3):
+                assert catalog.resolve("DB1.Motor.Speed").name == "DB1.Motor.Speed"
+        lookup.assert_called_once_with("DB1.Motor.Speed")
+        assert (len(catalog), len(list(catalog)), len(catalog.members("DB1"))) == (1, 1, 1)
+
 
 class TestNamedTagIO:
     def test_resolve_catalog_is_cached(self) -> None:
         client = S7CommPlusClient()
-        client._browse_layout = MagicMock(return_value=([_browse_item()], [], {}))  # type: ignore[method-assign]
+        client._browse_layout = MagicMock(return_value=_layout())  # type: ignore[method-assign]
 
         assert client.resolve_tag("DB1.Motor.Speed") is client.resolve_tag("DB1.Motor.Speed")
         client._browse_layout.assert_called_once()
@@ -104,7 +189,7 @@ class TestNamedTagIO:
 
     def test_failed_read_is_reported_without_refresh_or_retry(self) -> None:
         client = S7CommPlusClient()
-        client._browse_layout = MagicMock(return_value=([_browse_item(crc=1)], [], {}))  # type: ignore[method-assign]
+        client._browse_layout = MagicMock(return_value=_layout())  # type: ignore[method-assign]
         client.read_symbolic_multi = MagicMock(return_value=[None])  # type: ignore[method-assign]
 
         with pytest.raises(RuntimeError, match="Symbolic read failed"):
@@ -157,7 +242,7 @@ class TestNamedTagIO:
 @pytest.mark.asyncio
 async def test_async_read_tag_sends_zero_crc_without_retry() -> None:
     client = S7CommPlusAsyncClient()
-    client._browse_layout = AsyncMock(return_value=([_browse_item(crc=0x12345678)], [], {}))  # type: ignore[method-assign]
+    client._browse_layout = AsyncMock(return_value=_layout())  # type: ignore[method-assign]
     client.read_symbolic_multi = AsyncMock(return_value=[None])  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="Symbolic read failed"):
