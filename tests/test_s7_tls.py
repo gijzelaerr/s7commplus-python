@@ -17,6 +17,7 @@ import pytest
 from s7commplus.error import S7CertificateError, S7ConnectionError
 from s7commplus import _tls, connection
 from s7commplus.async_client import S7CommPlusAsyncClient
+from s7commplus.client import S7CommPlusClient
 from s7commplus.connection import S7CommPlusConnection
 from s7commplus.legitimation import build_new_response, derive_legitimation_key
 from s7commplus.server import S7CommPlusServer
@@ -210,6 +211,39 @@ class TestAsyncClientV2WithTLS:
             assert client.protocol_version == ProtocolVersion.V2
         finally:
             await client.disconnect()
+
+    def test_a_request_in_the_unit_of_the_clients_finished_is_answered(
+        self, tls_server: tuple[S7CommPlusServer, str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """TLS is a stream: a client may send its Finished and its first request in one COTP data unit."""
+        srv, cert_path, _ = tls_server
+        flush = S7CommPlusConnection._tls_flush_outgoing
+        held = 0
+        finished = False
+
+        def hold_the_finished(self: S7CommPlusConnection) -> None:
+            nonlocal held
+            if finished and not held:
+                held = self._outgoing_bio.pending  # type: ignore[union-attr]
+                return
+            flush(self)
+
+        handshake = ssl.SSLObject.do_handshake
+
+        def note_the_end(self: ssl.SSLObject) -> None:
+            nonlocal finished
+            handshake(self)
+            finished = True
+
+        monkeypatch.setattr(ssl.SSLObject, "do_handshake", note_the_end)
+        monkeypatch.setattr(S7CommPlusConnection, "_tls_flush_outgoing", hold_the_finished)
+        client = S7CommPlusClient()
+        client.connect("127.0.0.1", port=srv.port, use_tls=True, tls_ca=cert_path)
+        try:
+            assert held > 0
+            assert struct.unpack(">f", client.db_read(1, 0, 4))[0] == 42.0
+        finally:
+            client.disconnect()
 
     @pytest.mark.asyncio
     async def test_connect_with_pinned_certificate(self, tls_server: tuple[S7CommPlusServer, str, str]) -> None:
