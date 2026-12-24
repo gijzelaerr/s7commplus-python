@@ -1295,10 +1295,10 @@ class S7CommPlusServer:
             notification_version = self._protocol_version
 
             def recv_app_frame() -> Optional[bytes]:
-                raw = self._recv_s7commplus_frame(client_sock)
-                if raw is None or tls["obj"] is None:
-                    return raw
-                tls["in"].write(raw)
+                if tls["obj"] is None:
+                    return self._recv_s7commplus_frame(client_sock)
+                # Records received earlier come first: a COTP data unit can hold more than one,
+                # such as the client's Finished and its first request.
                 while True:
                     try:
                         return bytes(tls["obj"].read(65536))
@@ -1337,7 +1337,7 @@ class S7CommPlusServer:
             def request_waiting() -> bool:
                 """Wait until a request arrives or a subscription falls due; True for a request."""
                 due = objects.next_due()
-                if due is None or (tls["obj"] is not None and tls["obj"].pending()):
+                if due is None or (tls["obj"] is not None and (tls["obj"].pending() or tls["in"].pending)):
                     return True
                 timeout = min(max(due - time.monotonic(), 0.0), self._client_timeout)
                 readable, _, _ = select.select([client_sock], [], [], timeout)
