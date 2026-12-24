@@ -151,7 +151,13 @@ This project is one of a family of open-source Siemens S7 libraries and tools:
 **Classic S7 (S7-300/400, and PUT/GET on S7-1200/1500)**
 
 - [python-snap7](https://github.com/gijzelaerr/python-snap7): Python client, server emulator and tools (`pip install python-snap7`).
-- [s7-lean](https://github.com/gijzelaerr/s7-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks python-snap7.
+- [s7-lean](https://github.com/gijzelaerr/s7-lean): Lean 4 implementation with machine-checked codec properties; its conformance corpus checks the other implementations.
+- [s7-c](https://github.com/gijzelaerr/s7-c): C11 client, server and tools with a header-only C++17 wrapper.
+- [s7-go](https://github.com/gijzelaerr/s7-go): Go client, server and tools.
+- [s7-rust](https://github.com/gijzelaerr/s7-rust): Rust client, server and tools.
+- [s7-java](https://github.com/gijzelaerr/s7-java): Java client, server and tools.
+- [s7-dotnet](https://github.com/gijzelaerr/s7-dotnet): C# client, server and tools for .NET.
+- [s7-node](https://github.com/gijzelaerr/s7-node): TypeScript client, server and tools for Node.js.
 
 **S7CommPlus (S7-1200/1500)**
 
@@ -160,6 +166,8 @@ This project is one of a family of open-source Siemens S7 libraries and tools:
 - [s7commplus-go](https://github.com/gijzelaerr/s7commplus-go): Go client.
 - [s7commplus-rust](https://github.com/gijzelaerr/s7commplus-rust): Rust client.
 - [s7commplus-java](https://github.com/gijzelaerr/s7commplus-java): Java client.
+- [s7commplus-dotnet](https://github.com/gijzelaerr/s7commplus-dotnet): C# client for .NET.
+- [s7commplus-node](https://github.com/gijzelaerr/s7commplus-node): TypeScript client for Node.js.
 
 **Applications, research and test material**
 
