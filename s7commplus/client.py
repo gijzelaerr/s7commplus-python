@@ -346,19 +346,28 @@ def _request_chunks(
     return requests
 
 
-def _db_read_values(response: bytes, count: int) -> list[bytes]:
-    """Return one value per item of a GetMultiVariables answer for ``count`` DB regions.
+def _sized_value(value: bytes, size: int) -> bytes:
+    """Return ``value``, raising if it is not the ``size`` bytes that were asked for."""
+    if len(value) != size:
+        raise S7RequestError(f"The PLC returned {len(value)} bytes for a read of {size}")
+    return value
+
+
+def _db_read_values(response: bytes, sizes: Sequence[int]) -> list[bytes]:
+    """Return one value per item of a GetMultiVariables answer for DB regions of ``sizes`` bytes.
 
     An item the PLC could not read is ``b""``, and so is every item of a request
     it refused as a whole. An answer that does not account for each item exactly
-    once raises, so a value can never land on another item.
+    once raises, so a value can never land on another item, and so does a value
+    of another size than its item asked for.
     """
+    count = len(sizes)
     parsed = _parse_read_response(response, expected_count=count)
     if not parsed:  # refused as a whole; the parser logged the return value
         parsed = [None] * count
     if len(parsed) != count:
         raise S7RequestError(f"Multi-read failed: PLC returned {len(parsed)} of {count} items")
-    return [value if value is not None else b"" for value in parsed]
+    return [_sized_value(value, size) if value is not None else b"" for value, size in zip(parsed, sizes)]
 
 
 def _write_item_errors(response: bytes, count: int) -> dict[int, int]:
@@ -1285,7 +1294,7 @@ class S7CommPlusClient(_ClientMethods):
             raise S7RequestError("Read returned no data")
         if results[0] is None:
             raise S7RequestError("Read failed: PLC returned error for item")
-        return results[0]
+        return _sized_value(results[0], size)
 
     def db_write(self, db_number: int, start: int, data: bytes, datatype: DataType = DataType.BLOB) -> None:
         """Write raw bytes to a data block.
@@ -1363,7 +1372,7 @@ class S7CommPlusClient(_ClientMethods):
 
         Raises:
             S7RequestError: If an answer does not account for each of its items
-                exactly once.
+                exactly once, or a value is not the size its item asked for.
         """
         connection = self._require_connected()
 
@@ -1373,7 +1382,7 @@ class S7CommPlusClient(_ClientMethods):
         results: list[bytes] = []
         for chunk, payload in self._plan_requests(items, build_read):
             response = connection.send_request(FunctionCode.GET_MULTI_VARIABLES, payload)
-            results.extend(_db_read_values(response, len(chunk)))
+            results.extend(_db_read_values(response, [size for _, _, size in chunk]))
         return results
 
     @_retry_on_dropped_connection
@@ -1396,7 +1405,7 @@ class S7CommPlusClient(_ClientMethods):
         results = _parse_read_response(response)
         if not results or results[0] is None:
             raise S7RequestError("Area read failed")
-        return results[0]
+        return _sized_value(results[0], size)
 
     def write_area(self, area_rid: int, start: int, data: bytes, *, datatype: DataType = DataType.BLOB) -> None:
         """Write raw bytes to a controller memory area (M, I, Q, counters, timers).

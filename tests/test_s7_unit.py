@@ -486,14 +486,14 @@ class TestParseReadResponse:
         assert decode_uint64_vlq(reply, 0)[0] == 0x20278000009A0013
         assert _parse_read_response(reply) == expected
         assert _parse_read_response(reply, expected_count=len(expected)) == expected
-        assert _db_read_values(reply, len(expected)) == [value or b"" for value in expected]
+        assert _db_read_values(reply, [len(value or b"") for value in expected]) == [value or b"" for value in expected]
 
     @pytest.mark.parametrize("name", list(CAPTURED))
     def test_captured_reply_with_the_wrong_item_count_counts_as_refused(self, name: str) -> None:
         hex_reply, expected = self.CAPTURED[name]
         reply = bytes.fromhex(hex_reply)
         assert _parse_read_response(reply, expected_count=len(expected) + 1) == []
-        assert _db_read_values(reply, len(expected) + 1) == [b""] * (len(expected) + 1)
+        assert _db_read_values(reply, [1] * (len(expected) + 1)) == [b""] * (len(expected) + 1)
 
     @pytest.mark.parametrize(
         "response",

@@ -87,6 +87,7 @@ from .client import (
     _parse_read_response,
     _parse_write_response,
     _db_read_values,
+    _sized_value,
     _interrupt_tag_writes,
     _record_tag_writes,
     _write_interrupted,
@@ -753,7 +754,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
             raise S7RequestError("Read returned no data")
         if results[0] is None:
             raise S7RequestError("Read failed: PLC returned error for item")
-        return results[0]
+        return _sized_value(results[0], size)
 
     async def db_write(self, db_number: int, start: int, data: bytes, datatype: DataType = DataType.BLOB) -> None:
         """Write raw bytes to a data block with an optional explicit PValue datatype."""
@@ -821,7 +822,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         results: list[bytes] = []
         for chunk, payload in self._plan_requests(items, build_read):
             response = await connection.send_request(FunctionCode.GET_MULTI_VARIABLES, payload)
-            results.extend(_db_read_values(response, len(chunk)))
+            results.extend(_db_read_values(response, [size for _, _, size in chunk]))
         return results
 
     @_retry_on_dropped_connection
@@ -833,7 +834,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         results = _parse_read_response(response)
         if not results or results[0] is None:
             raise S7RequestError("Area read failed")
-        return results[0]
+        return _sized_value(results[0], size)
 
     async def write_area(self, area_rid: int, start: int, data: bytes, *, datatype: DataType = DataType.BLOB) -> None:
         """Write a controller memory area, specifying the target datatype for scalar writes."""
