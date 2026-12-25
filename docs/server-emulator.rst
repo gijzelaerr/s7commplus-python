@@ -131,7 +131,8 @@ The emulator builds the block's type info from its variables, in the layout an
 S7-1500 (CPU 1512C-1 PN, FW V2.9) sends for a standard-access DB, and answers the
 EXPLORE of the type-info container with it. The variables are the members in the
 order they were given (or added with ``DataBlock.add_variable``), at the offsets
-given: nothing checks that they do not overlap. The types are Bool, Byte, Char,
+given: nothing checks that they do not overlap. An EXPLORE of one type's RID is
+answered with that type, which ``browse(datablocks=...)`` uses. The types are Bool, Byte, Char,
 Word, Int, DWord, DInt, Real, LReal, USInt, UInt, UDInt, SInt, ULInt, LInt, LWord,
 String (a String[254], 256 bytes) and WString (a WString[254], 512 bytes); any
 other type name is refused with ``ValueError``. Arrays, structs, UDTs, DTL and

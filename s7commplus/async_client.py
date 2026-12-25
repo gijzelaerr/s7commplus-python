@@ -7,10 +7,9 @@ import asyncio
 import datetime
 import functools
 import logging
-import struct
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Coroutine, Iterable, Mapping, Sequence
 from typing import Any, Awaitable, Callable, Concatenate, Literal, Optional, ParamSpec, TypeVar
 
 from .devices import DeviceInfo
@@ -73,6 +72,8 @@ from .client import (
     _build_explore_request,
     _block_rid,
     _check_block,
+    _checked_datablocks,
+    _chunks,
     _build_multi_symbolic_write_payload,
     _build_multi_symbolic_read_payload,
     _build_read_payload,
@@ -88,6 +89,9 @@ from .client import (
     _parse_write_response,
     _db_read_values,
     _sized_value,
+    _typeinfo_rid_of,
+    _wanted_datablocks,
+    MAX_BROWSED_TYPES,
     _interrupt_tag_writes,
     _record_tag_writes,
     _write_interrupted,
@@ -1912,8 +1916,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
         return parse_block_properties(response, rid)
 
     @_retry_on_dropped_connection
-    async def browse(self) -> list[dict[str, Any]]:
-        """Browse the full per-tag symbol tree via EXPLORE + the type-info container.
+    async def browse(self, datablocks: Iterable[str | int] | None = None) -> list[dict[str, Any]]:
+        """Browse the per-tag symbol tree via EXPLORE + the type info, of the whole program or of some data blocks.
 
         .. warning:: This method is **experimental** and may change.
 
@@ -1921,30 +1925,55 @@ class S7CommPlusAsyncClient(_ClientMethods):
         (the dot-separated hex path whose first component is the access area and
         remaining components are LIDs for :meth:`read_symbolic`), ``data_type``,
         and the optimized/non-optimized byte+bit offsets. Steps: enumerate DBs, resolve
-        each DB's type-info RID via a LID=1 read, explore the OMS type-info container,
+        each DB's type-info RID via a LID=1 read, explore the type info,
         then recombine into the symbol tree.
+
+        Args:
+            datablocks: The data blocks to browse, each by name or number. ``None`` browses
+                every data block and the I, Q, M, timer and counter areas. For named blocks
+                the client reads the types of those blocks only, with one EXPLORE per type,
+                so the reply sizes do not grow with the program. If the PLC does not answer
+                for one of the types, the client reads the type info of the whole program.
 
         Returns:
             List of variable info dicts.
-        """
-        return [_browse_entry(info) for info in (await self._browse_layout())[0].iter_leaves()]
 
-    async def _browse_layout(self) -> tuple[typeinfo.SymbolTree, list[tuple[str, int, int]], dict[int, bytes]]:
-        """The program's symbol tree, with the block-list signature and type-info modification times."""
+        Raises:
+            KeyError: The PLC has no data block with one of the names or numbers in ``datablocks``.
+            S7RequestError: A block in ``datablocks`` has no type info, such as one that is in load memory only.
+        """
+        tree, _, _ = await self._browse_layout(_checked_datablocks(datablocks))
+        return [_browse_entry(info) for info in tree.iter_leaves()]
+
+    async def _browse_layout(
+        self, datablocks: Sequence[str | int] | None = None
+    ) -> tuple[typeinfo.SymbolTree, list[tuple[str, int, int]], dict[int, bytes]]:
+        """The symbol tree of the program or of ``datablocks``, with the block-list signature and type-info modification times."""
         self._require_connected()
         # Phase A: enumerate data blocks. Phase B/C: resolve each DB's type-info RID
         # (a LID=1 read — needed for instance DBs whose TI is not their own RID) and seed
         # a root node per DB.
         root_nodes: list[typeinfo.Node] = []
         blocks = await self.list_datablocks()
-        for db_info in blocks:
-            if not db_info.number or db_info.rid == 0:
-                continue
-            ti_rid = await self._with_reconnect(lambda: self._read_typeinfo_rid(db_info.rid))
+        wanted = _wanted_datablocks(blocks, datablocks)
+        ti_rids: list[int] = []
+        for chunk in _chunks([db_info.rid for db_info in wanted], self.max_items_per_request):
+            ti_rids += await self._with_reconnect(lambda: self._read_typeinfo_rids(chunk))
+        for db_info, ti_rid in zip(wanted, ti_rids, strict=True):
             if ti_rid == 0:
+                if datablocks is not None:
+                    raise S7RequestError(f"Data block {db_info.name!r} has no type info: it may be in load memory only")
                 continue  # load-memory-only DB, skip
             root_nodes.append(
                 typeinfo.Node(node_type=typeinfo.NodeType.ROOT, name=db_info.name, access_id=db_info.rid, relation_id=ti_rid)
+            )
+
+        if datablocks is not None:
+            type_objects = await self._with_reconnect(lambda: self._explore_types([node.relation_id for node in root_nodes]))
+            return (
+                typeinfo.SymbolTree(root_nodes, type_objects),
+                _block_signature(blocks),
+                _type_info_times(root_nodes, type_objects),
             )
 
         # Add the native process areas with their known synthetic type-info ids.
@@ -1960,6 +1989,17 @@ class S7CommPlusAsyncClient(_ClientMethods):
         tree = typeinfo.SymbolTree(root_nodes, type_objects)
         return tree, _block_signature(blocks), _type_info_times(root_nodes, type_objects)
 
+    async def _read_typeinfo_rids(self, db_rids: Sequence[int]) -> list[int]:
+        """Read LID=1 of each DB, in one request, to get its type-info RID (0 for a DB with no readable value)."""
+        try:
+            values = await self.read_symbolic_multi([(db_rid, [1]) for db_rid in db_rids])
+        except (S7ConnectionError, S7ProtocolError):
+            raise
+        except Exception:
+            # The PLC refused the request as a whole: ask for each DB alone.
+            return [await self._read_typeinfo_rid(db_rid) for db_rid in db_rids]
+        return [_typeinfo_rid_of(raw) for raw in values]
+
     async def _read_typeinfo_rid(self, db_rid: int) -> int:
         """Read LID=1 of a DB to get its type-info RID (0 if the DB has no readable value)."""
         try:
@@ -1968,7 +2008,28 @@ class S7CommPlusAsyncClient(_ClientMethods):
             raise
         except Exception:
             return 0
-        return struct.unpack(">I", raw[:4])[0] if len(raw) >= 4 else 0
+        return _typeinfo_rid_of(raw)
+
+    async def _explore_types(self, ti_rids: Iterable[int]) -> list["typeinfo.PObject"]:
+        """EXPLORE these type objects and those of their members, one by one; the whole container if the PLC leaves one out."""
+        connection = self._require_connected()
+        found: dict[int, typeinfo.PObject] = {}
+        pending = list(ti_rids)
+        while pending:
+            ti_rid = pending.pop()
+            if ti_rid in found:
+                continue
+            if len(found) >= MAX_BROWSED_TYPES:
+                raise S7ProtocolError(f"The data blocks have more than {MAX_BROWSED_TYPES} types")
+            payload = _build_explore_request(ti_rid, [])
+            response = await connection.send_request(FunctionCode.EXPLORE, payload, integrity_tail=5, reassemble=True)
+            type_object = typeinfo.find_type_object(response, ti_rid)
+            if type_object is None:
+                logger.info("The PLC does not answer for type %#x alone; reading the type info of the whole program", ti_rid)
+                return await self._explore_type_info_container()
+            found[ti_rid] = type_object
+            pending.extend(typeinfo.member_type_ids(type_object))
+        return list(found.values())
 
     async def _explore_type_info_container(self) -> list["typeinfo.PObject"]:
         """EXPLORE the OMS type-info container and return its per-type objects."""

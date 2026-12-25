@@ -693,17 +693,32 @@ def find_object_attribute(response: bytes, relation_id: int, attribute_id: int) 
     absent, or the response cannot be parsed (nesting too deep to parse included):
     the caller learns nothing either way.
     """
+    for obj in _objects_of(response):
+        if obj.relation_id == relation_id and attribute_id in obj.attributes:
+            return obj.attributes[attribute_id]
+    return None
+
+
+def find_type_object(response: bytes, relation_id: int) -> PObject | None:
+    """Return the type object ``relation_id`` in the response to an EXPLORE of that type alone.
+
+    Returns ``None`` where :func:`find_object_attribute` does.
+    """
+    return next((obj for obj in _objects_of(response) if obj.relation_id == relation_id), None)
+
+
+def _objects_of(response: bytes) -> Iterator[PObject]:
+    """Every object of an EXPLORE response, from each start that may be the object stream's."""
     try:
         return_value, offset = decode_uint32_vlq(response, 0)
     except (ValueError, IndexError):
-        return None
+        return
     if return_value != 0:
-        return None
-    # Try the first candidate starts until one holds the object.
+        return
     for _candidate in range(_MAX_OBJECT_START_CANDIDATES):
         offset = response.find(START_OF_OBJECT, offset)
         if offset < 0:
-            break
+            return
         try:
             pending, _ = parse_object_list(response, offset)
         except (ValueError, IndexError, AssertionError, struct.error, RecursionError):
@@ -711,11 +726,15 @@ def find_object_attribute(response: bytes, relation_id: int, attribute_id: int) 
             pending = []
         while pending:
             obj = pending.pop()
-            if obj.relation_id == relation_id and attribute_id in obj.attributes:
-                return obj.attributes[attribute_id]
+            yield obj
             pending.extend(obj.objects)
         offset += 1
-    return None
+
+
+def member_type_ids(type_object: PObject) -> list[int]:
+    """The relation ids of the types that the members of ``type_object`` have, each once: structs, UDTs and FB instances."""
+    infos = (member.offset_info for member in type_object.vartype_list)
+    return list(dict.fromkeys(info.relation_id for info in infos if info.has_relation))
 
 
 # ---------------------------------------------------------------------------
