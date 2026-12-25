@@ -115,6 +115,7 @@ async def test_a_type_that_the_plc_does_not_answer_for_is_read_from_the_containe
         ([7], S7RequestError, "'DB7' has no type info"),
         ("DB5", TypeError, "Expected a list"),
         (5, TypeError, "Expected a list"),
+        pytest.param(iter([5]), TypeError, "Expected a list", id="iterator"),
         ([True], TypeError, "Expected a block name or number"),
         ([0], ValueError, "is not 1 to 65535"),
     ],
