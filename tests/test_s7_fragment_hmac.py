@@ -51,10 +51,18 @@ def test_rejects_wrong_key_and_reordered_fragments() -> None:
 
 
 def test_independent_fragment_compatibility() -> None:
-    verifier = FragmentHMACVerifier(KEY)
+    verifier = FragmentHMACVerifier(KEY, accept_independent=True)
     for data in [b"one", b"two", b"three"]:
         protected = b"\x20" + hmac.new(KEY, data, hashlib.sha256).digest() + data
         assert verifier.verify(protected) == data
+
+
+def test_independent_continuation_is_refused_by_default() -> None:
+    verifier = FragmentHMACVerifier(KEY)
+    first, second = [b"\x20" + hmac.new(KEY, data, hashlib.sha256).digest() + data for data in (b"one", b"two")]
+    verifier.verify(first)
+    with pytest.raises(S7IntegrityError, match="continuation"):
+        verifier.verify(second)
 
 
 @pytest.mark.parametrize("size", [0, 1, 55, 56, 63, 64, 65, 976])
@@ -86,7 +94,7 @@ def test_legacy_mode_cannot_switch_to_independent() -> None:
 
 
 def test_independent_mode_cannot_switch_to_legacy() -> None:
-    verifier = FragmentHMACVerifier(KEY)
+    verifier = FragmentHMACVerifier(KEY, accept_independent=True)
     first, second, *_ = fragments()
     verifier.verify(first)
     data = b"independent second fragment"
