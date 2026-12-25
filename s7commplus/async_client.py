@@ -9,7 +9,7 @@ import functools
 import logging
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Coroutine, Iterable, Mapping, Sequence
 from typing import Any, Awaitable, Callable, Concatenate, Literal, Optional, ParamSpec, TypeVar
 
 from .devices import DeviceInfo
@@ -1916,7 +1916,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         return parse_block_properties(response, rid)
 
     @_retry_on_dropped_connection
-    async def browse(self, datablocks: Iterable[str | int] | None = None) -> list[dict[str, Any]]:
+    async def browse(self, datablocks: Collection[str | int] | None = None) -> list[dict[str, Any]]:
         """Browse the per-tag symbol tree via EXPLORE + the type info, of the whole program or of some data blocks.
 
         .. warning:: This method is **experimental** and may change.

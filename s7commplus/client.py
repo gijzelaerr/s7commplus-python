@@ -12,7 +12,7 @@ import threading
 import time
 import warnings
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Concatenate, Literal, Optional, ParamSpec, TypeAlias, TypeVar
 
@@ -2274,7 +2274,7 @@ class S7CommPlusClient(_ClientMethods):
         return parse_block_properties(response, rid)
 
     @_retry_on_dropped_connection
-    def browse(self, datablocks: Iterable[str | int] | None = None) -> list[dict[str, Any]]:
+    def browse(self, datablocks: Collection[str | int] | None = None) -> list[dict[str, Any]]:
         """Browse the per-tag symbol tree via EXPLORE + the type info, of the whole program or of some data blocks.
 
         .. warning:: This method is **experimental** and may change.
@@ -3375,16 +3375,17 @@ def _check_block(block: str | int, block_type: str) -> None:
 MAX_BROWSED_TYPES = 65536
 
 
-def _checked_datablocks(datablocks: Iterable[str | int] | None) -> list[str | int] | None:
+def _checked_datablocks(datablocks: Collection[str | int] | None) -> list[str | int] | None:
     """The argument of ``browse()``, checked before anything is sent.
 
     Raises:
-        TypeError: If it is one name or number, or holds something that is neither.
+        TypeError: If it is one name or number, an iterator, or holds something that is neither.
         ValueError: If a number is not 1 to 65535.
     """
     if datablocks is None:
         return None
-    if isinstance(datablocks, (str, bytes, int)):
+    # browse() may run twice, on a reconnect, and an iterator would then name no blocks.
+    if isinstance(datablocks, (str, bytes, int, Iterator)):
         raise TypeError(f"Expected a list of data block names or numbers, got {type(datablocks).__name__}")
     checked = list(datablocks)
     for block in checked:
