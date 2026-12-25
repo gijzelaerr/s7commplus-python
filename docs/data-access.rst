@@ -106,6 +106,19 @@ datatype, offsets, and ``access_sequence``:
            variable["access_sequence"],
        )
 
+In a large program, name the data blocks that you need, by name or number:
+
+.. code-block:: python
+
+   variables = client.browse(datablocks=["Data_block_1", 12])
+
+It gives the same entries as a browse of the whole program, for those blocks only,
+without the I, Q, M, timer and counter areas. The client then asks for the type info
+of those blocks one type at a time, so no reply grows with the size of the program. A
+PLC that does not answer for one type is asked for the type info of the whole program.
+A name or number that no data block has raises ``KeyError``, and a block with no type
+info, such as one in load memory only, raises ``S7RequestError``.
+
 An access sequence contains a hexadecimal access-area ID followed by the LID
 path. Convert it for ``read_symbolic`` as follows:
 

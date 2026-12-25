@@ -2189,6 +2189,9 @@ class S7CommPlusServer:
 
         # The ExploreId is a fixed UInt32 at the start of the request.
         explore_id = struct.unpack_from(">I", request_data)[0] if len(request_data) >= 4 else None
+        type_object = self._type_object(explore_id) if explore_id is not None else None
+        if type_object is not None:
+            return bytes(response) + encode_uint32_vlq(0) + type_object + bytes(4)
         if explore_id is not None and not self._explore_object_exists(explore_id):
             # ReturnValue a real S7-1500 sends for an EXPLORE of an object that does not exist, RID 0 included:
             # error flag (bit 63) set, no error extension (bit 62 clear), error code -12 in the low 16 bits.
@@ -2283,6 +2286,22 @@ class S7CommPlusServer:
         # Final terminator
         response += struct.pack(">I", 0)
         return bytes(response)
+
+    def _type_object(self, rid: int) -> Optional[bytes]:
+        """The type object ``rid`` of the type-info container, or None if it holds none.
+
+        An S7-1500 (FW V2.9) and an S7-1200 (FW V4.7) answer the EXPLORE of one type's RID with
+        that object. They leave out the attributes that the request does not ask for; the emulator
+        sends them all.
+        """
+        for db in self._data_blocks.values():
+            if db.generated_type_info_rid == rid:
+                return db.type_info_object()
+        if self._type_info_reply is None or rid not in _captured_type_rids(self._type_info_reply):
+            return None
+        start = self._type_info_reply.index(bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", rid))
+        _, end = parse_object(self._type_info_reply, start)
+        return self._type_info_reply[start:end]
 
     def _type_info_container_reply(self) -> Optional[bytes]:
         """The reply body to an EXPLORE of the OMS type-info container, or None if there is no type info.
