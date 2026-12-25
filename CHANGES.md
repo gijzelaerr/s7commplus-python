@@ -1,6 +1,36 @@
 CHANGES
 =======
 
+0.11.0 (2026-12-25)
+-------------------
+
+`browse()` can read only the data blocks that you name, and browsing a program
+takes fewer requests. No application changes are needed.
+
+### New features
+
+* `browse(datablocks=...)` browses only the data blocks that you name, by name
+  or number, given as a list, tuple or set. It reads the types of those blocks
+  one by one, so no reply grows with the size of the program (#345, #346).
+
+### Improvements
+
+* `browse()` and `refresh_tag_catalog()` read the type information ids of the
+  data blocks in batches, not with one read for each block (#345).
+
+### Bug fixes
+
+* `db_read()`, `db_read_multi()` and `read_area()` raise `S7RequestError` when
+  the answer is not the size that was asked for, instead of returning it (#344).
+* A split SessionKey reply whose later fragments each carry only an HMAC of
+  their own is accepted from an S7-1200 only (#343).
+
+### Server emulator
+
+* It answers an EXPLORE of one type of its type information (#345).
+* It answers a TLS client that sends its Finished and its first request in one
+  COTP data unit; it waited for another unit, and the client timed out (#342).
+
 0.10.1 (2026-12-24)
 -------------------
 
