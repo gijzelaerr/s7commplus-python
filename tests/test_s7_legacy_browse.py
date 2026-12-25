@@ -166,10 +166,16 @@ def test_default_mode_does_not_enable_legacy_hashing() -> None:
         conn._recv_reassembled_payload(b"".join(_frame(f) for f in fragments) + b"\x72\x03\0\0")
 
 
-def test_independent_hmac_reassembly_still_works() -> None:
+@pytest.mark.parametrize("family", [KeyFamily.S7_1500, KeyFamily.S7_1200, KeyFamily.PLCSIM])
+def test_independent_hmac_reassembly_is_for_s7_1200_only(family: KeyFamily) -> None:
     conn = _connection(True)
+    conn._v1_session_key_family = family
     wire = _frame(_protected(b"first")) + _frame(_protected(b"second")) + b"\x72\x03\0\0"
-    assert conn._recv_reassembled_payload(wire) == b"firstsecond"
+    if family == KeyFamily.S7_1200:
+        assert conn._recv_reassembled_payload(wire) == b"firstsecond"
+    else:
+        with pytest.raises(S7IntegrityError, match="continuation HMAC"):
+            conn._recv_reassembled_payload(wire)
 
 
 @pytest.mark.parametrize("fragment_index", [0, 1, 2])

@@ -10,7 +10,7 @@ compatibility case. PLCSIM Advanced clears the HMAC key each time instead and
 chains *feed-forward*: each later fragment's digest is a fresh HMAC over the
 previous fragment's digest followed by this fragment's data,
 ``HMAC(key, digest_{n-1} || fragment_n)``. A response may also carry plain,
-independent per-fragment HMACs. The dialect is fixed for the whole response
+independent per-fragment HMACs, which only an S7-1200 session accepts. The dialect is fixed for the whole response
 and is detected from the second fragment; a mismatch afterwards is rejected.
 
 Each verifier is scoped to exactly one reassembled response.
@@ -149,18 +149,20 @@ class FragmentHMACVerifier:
     """Authenticate fragments belonging to one V3 response.
 
     The first fragment must always carry a standard HMAC. The second picks the
-    continuation dialect among independent fragments, the state-resume
-    continuation, and the feed-forward chain, and the choice is then fixed for
-    the rest of the response. Return application data only after comparing the
+    continuation dialect among independent fragments (only with
+    ``accept_independent``, for an S7-1200), the state-resume continuation, and
+    the feed-forward chain, and the choice is then fixed for the rest of the
+    response. Return application data only after comparing the
     full digest in constant time.
 
     Construct a fresh verifier per response; never share it between sessions.
     """
 
-    def __init__(self, session_key: bytes) -> None:
+    def __init__(self, session_key: bytes, accept_independent: bool = False) -> None:
         if len(session_key) < 24:
             raise ValueError("A V3 SessionKey must contain at least 24 bytes")
         self._key = session_key[:24]
+        self._accept_independent = accept_independent
         self._inner: bytes | None = None
         self._outer: bytes | None = None
         self._inner_count = 64
@@ -218,7 +220,7 @@ class FragmentHMACVerifier:
         # Second fragment: detect the dialect and fix it for the rest of the response.
         independent = hmac.new(self._key, data, hashlib.sha256).digest()
         feed_forward = hmac.new(self._key, self._last + data, hashlib.sha256).digest()
-        if hmac.compare_digest(received, independent):
+        if self._accept_independent and hmac.compare_digest(received, independent):
             self._mode = "independent"
         elif hmac.compare_digest(received, outer):
             self._mode = "legacy"

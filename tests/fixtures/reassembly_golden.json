@@ -103,6 +103,19 @@
    "result": "32000005860000002834000102030405060708090a0b0c0d0e0f101112136465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8bc8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5"
   }
  },
+ "legacy-independent_s7_1500": {
+  "async": {
+   "chunks_read": 1,
+   "invalidated": true,
+   "result": "S7IntegrityError: Invalid V3 continuation HMAC",
+   "rx_partial": true
+  },
+  "sync": {
+   "chunks_read": 1,
+   "invalidated": true,
+   "result": "S7IntegrityError: Invalid V3 continuation HMAC"
+  }
+ },
  "legacy-tampered": {
   "async": {
    "chunks_read": 1,

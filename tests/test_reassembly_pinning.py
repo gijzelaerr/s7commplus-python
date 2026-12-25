@@ -23,6 +23,7 @@ from s7commplus.async_connection import S7CommPlusAsyncConnection
 from s7commplus.codec import encode_header
 from s7commplus.connection import _MAX_SYSTEM_EVENTS_PER_RESPONSE, S7CommPlusConnection
 from s7commplus.protocol import ProtocolVersion
+from s7commplus.v1_session_key.keys import KeyFamily
 
 GOLDEN = Path(__file__).parent / "fixtures" / "reassembly_golden.json"
 KEY = bytes(range(24))
@@ -55,7 +56,7 @@ def _chained(parts: list[bytes]) -> list[bytes]:
 
 
 def _independent(parts: list[bytes]) -> list[bytes]:
-    """V3 fragments with an HMAC over each fragment alone, one dialect the legacy profile accepts."""
+    """V3 fragments with an HMAC over each fragment alone, one dialect the legacy profile accepts from an S7-1200."""
     out = []
     for p in parts:
         protected = bytes([0x20]) + hmac.new(KEY, p, hashlib.sha256).digest() + p
@@ -74,7 +75,7 @@ _three = _plain(PARTS)
 _joined = b"".join(_three)
 _keyed = _chained(PARTS)
 
-# name: (chunks, session: "plain" | "keyed" | "legacy")
+# name: (chunks, session: "plain" | "keyed" | "legacy" (S7-1200) | "legacy-s7-1500")
 CASES: dict[str, tuple[list[bytes], str]] = {
     "single_pdu": (_plain(PARTS[:1]), "plain"),
     "three_fragments": (_three, "plain"),
@@ -93,15 +94,17 @@ CASES: dict[str, tuple[list[bytes], str]] = {
     "keyed-unauthenticated_fragment": ([_keyed[0], _plain(PARTS[1:])[0]], "keyed"),
     "keyed-system_event_between": ([_keyed[0], SYSTEM_EVENT, _keyed[1], _keyed[2]], "keyed"),
     "legacy-independent": (_independent(PARTS), "legacy"),
+    "legacy-independent_s7_1500": (_independent(PARTS), "legacy-s7-1500"),
     "legacy-tampered": ([_independent(PARTS)[0], _tamper(_independent(PARTS)[1])], "legacy"),
 }
 
 
 def _prepare(obj: Any, session: str) -> None:
     obj._connected = True
-    obj._protocol_version = ProtocolVersion.V1 if session == "legacy" else (V3 if session == "keyed" else V2)
-    obj._session_key = KEY if session in ("keyed", "legacy") else None
-    obj._legacy_s7_1500 = None if session == "legacy" else False
+    obj._protocol_version = ProtocolVersion.V1 if session.startswith("legacy") else (V3 if session == "keyed" else V2)
+    obj._session_key = KEY if session != "plain" else None
+    obj._v1_session_key_family = KeyFamily.S7_1200 if session == "legacy" else KeyFamily.S7_1500
+    obj._legacy_s7_1500 = None if session.startswith("legacy") else False
     obj._MAX_REASSEMBLED_BYTES = 200_000
 
 

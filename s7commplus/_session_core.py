@@ -1300,7 +1300,11 @@ class SessionCore:
         from ._fragment_hmac import FragmentHMACVerifier
 
         session_key = self._session_key
-        legacy_verifier = FragmentHMACVerifier(session_key) if self.legacy_s7_1500 and session_key else None
+        legacy_verifier = (
+            FragmentHMACVerifier(session_key, accept_independent=self._v1_session_key_family == KeyFamily.S7_1200)
+            if self.legacy_s7_1500 and session_key
+            else None
+        )
         digest_state = hmac.new(session_key[:24], digestmod=hashlib.sha256) if session_key is not None else None
         while True:
             while len(buf) < 4:
