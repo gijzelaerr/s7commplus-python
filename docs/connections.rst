@@ -256,6 +256,8 @@ The clients therefore send no role. ``connect(session_role=...)`` asks for one:
 
 - ``None`` (default): no role. Browsing, reads and subscriptions gave the same results as
   with role 1 on five controllers (two S7-1200 and three S7-1500, V1 SessionKey and TLS).
+  So did writes to a data block on four of them (all but the CPU 1215C). Writes to
+  variables without "Writable from HMI" were only tried on the CPU 1214C, which accepts them.
 - ``1``: engineering station, as before.
 - ``2``: HMI. On the CPU 1214C it refused writes to variables without "Writable from HMI".
 - ``32``: on the CPU 1214C it also refused reads of variables without "Accessible from
