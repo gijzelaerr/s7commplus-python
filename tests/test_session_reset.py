@@ -23,6 +23,7 @@ from s7commplus.v1_session_key.keys import KeyFamily
 # Settings, not session state: they survive the end of a session on purpose.
 NOT_SESSION_STATE = {
     "_legacy_s7_1500",
+    "_requested_session_role",
     "_renewal_peer",
     "_session_key_fingerprint_override",
     "_session_key_refresh_interval",

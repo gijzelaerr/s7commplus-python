@@ -149,6 +149,7 @@ class S7CommPlusAsyncConnection(SessionCore):
 
         # V1 SessionKey state (non-TLS V1 sessions only), as in S7CommPlusConnection.
         self._legacy_s7_1500: bool | None = None
+        self._requested_session_role: Optional[int] = None
         self._last_raw_response_payload: bytes | None = None
         self._last_response_function: int | None = None
         self._public_key_fingerprint: Optional[str] = None
@@ -273,6 +274,7 @@ class S7CommPlusAsyncConnection(SessionCore):
         self._renewal_peer = (p["host"], p["port"])
         use_tls = p["use_tls"]
         self._legacy_s7_1500 = p["legacy_s7_1500"]
+        self._requested_session_role = p["session_role"]
         self._session_key_refresh_interval = p["legacy_session_key_refresh_interval"]
         self._session_key_refresh_error = None
         self._session_key_fingerprint_override = fingerprint

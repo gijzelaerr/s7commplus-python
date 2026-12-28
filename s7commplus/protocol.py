@@ -181,6 +181,19 @@ def remote_tsap_for_connection_type(connection_type: int | str | None) -> bytes:
     return tsap
 
 
+def check_session_role(session_role: int | None) -> int | None:
+    """Return ``session_role`` when ServerSession.Role (a UDInt) can hold it, or ``None`` for no role.
+
+    Raises:
+        ValueError: If the role is not an integer from 0 to 0xFFFFFFFF.
+    """
+    if session_role is None:
+        return None
+    if isinstance(session_role, bool) or not isinstance(session_role, int) or not 0 <= session_role <= 0xFFFFFFFF:
+        raise ValueError(f"session_role must be an integer from 0 to 0xFFFFFFFF or None, got {session_role!r}")
+    return session_role
+
+
 class DataType(IntEnum):
     """S7CommPlus wire data types.
 
