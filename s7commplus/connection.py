@@ -133,6 +133,7 @@ from .legitimation import (
 )
 from .protocol import (
     S7COMMPLUS_LOCAL_TSAP,
+    check_session_role,
     remote_tsap_for_connection_type,
     DataType,
     FunctionCode,
@@ -400,8 +401,10 @@ class S7CommPlusConnection(SessionCore):
         *,
         legacy_s7_1500: bool | None = None,
         connection_type: int | str | None = None,
+        session_role: int | None = None,
     ):
         self._legacy_s7_1500 = legacy_s7_1500
+        self._requested_session_role = check_session_role(session_role)
         self._last_raw_response_payload: Optional[bytes] = None
         self._last_response_function: Optional[int] = None
         self.host = host

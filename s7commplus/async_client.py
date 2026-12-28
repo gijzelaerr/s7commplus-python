@@ -145,6 +145,7 @@ from .protocol import (
     DataType,
     FunctionCode,
     Ids,
+    check_session_role,
     remote_tsap_for_connection_type,
 )
 
@@ -426,6 +427,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         notification_timeout: Optional[float] = None,
         legacy_s7_1500: bool | None = None,
         connection_type: int | str | None = None,
+        session_role: int | None = None,
         auto_reconnect: bool = False,
     ) -> None:
         """Connect to an S7-1200/1500 PLC using S7CommPlus.
@@ -490,6 +492,11 @@ class S7CommPlusAsyncClient(_ClientMethods):
                 engineering-style operations differently per role is not
                 verified against a PLC, so try ``"es"`` if the default is
                 refused.
+            session_role: ServerSession.Role (attribute 299) to ask the PLC for.
+                ``None`` (default) sends no role. ``1``, which releases up to
+                0.11.0 always sent, is what TIA Portal sends; with it an
+                S7-1200 was reported to accept either TIA Portal or the
+                client, not both. See :ref:`session-role`.
             auto_reconnect: When a read finds the connection dropped, reconnect
                 and run it once more (see :attr:`auto_reconnect`). Writes are
                 never retried. Off by default.
@@ -502,6 +509,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         _check_certificate_pin(tls_cert_fingerprint, tls_first)  # validate early
         _check_username(username, password, tls_first)
         remote_tsap_for_connection_type(connection_type)  # validate early
+        check_session_role(session_role)
         _check_timeout("timeout", timeout, optional=False)
         _check_timeout("request_timeout", request_timeout)
         _check_timeout("explore_timeout", explore_timeout)
@@ -529,6 +537,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
             "notification_timeout": notification_timeout,
             "legacy_s7_1500": legacy_s7_1500,
             "connection_type": connection_type,
+            "session_role": session_role,
         }
         self._auto_reconnect = auto_reconnect
         try:

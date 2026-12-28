@@ -444,6 +444,7 @@ class SessionCore:
     _integrity_id_write: int
     _activation_key_qualifier: int
     _legacy_s7_1500: Optional[bool]
+    _requested_session_role: Optional[int]
     _v1_session_key_family: KeyFamily
     _renewal_peer: tuple[str, int]
     _last_raw_response_payload: Optional[bytes]
@@ -691,9 +692,11 @@ class SessionCore:
         request += _wstring_attr(296, client_id)  # project name
         request += _wstring_attr(297, "")
         request += _wstring_attr(298, client_id)  # hostname
-        # 299: UDInt(1)
-        request += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(299)
-        request += bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(1)
+        # ServerSession.Role, only when the caller asks for one. TIA Portal asks for role 1, and
+        # an S7-1200 was reported to refuse a client with role 1 while TIA Portal is online (#11).
+        if self._requested_session_role is not None:
+            request += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(Ids.SERVER_SESSION_ROLE)
+            request += bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(self._requested_session_role)
         # 300: ServerSessionClientRID
         request += bytes([ElementID.ATTRIBUTE])
         request += encode_uint32_vlq(ObjectId.SERVER_SESSION_CLIENT_RID)
