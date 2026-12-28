@@ -993,9 +993,9 @@ class S7CommPlusClient(_ClientMethods):
                 refused.
             session_role: ServerSession.Role (attribute 299) to ask the PLC for.
                 ``None`` (default) sends no role. ``1``, which releases up to
-                0.11.0 always sent, blocks TIA Portal from going online on an
-                S7-1200 while the client is connected, and the other way
-                round. See :ref:`session-role`.
+                0.11.0 always sent, is what TIA Portal sends; with it an
+                S7-1200 was reported to accept either TIA Portal or the
+                client, not both. See :ref:`session-role`.
             auto_reconnect: When a read finds the connection dropped, reconnect
                 and run it once more (see :attr:`auto_reconnect`). Writes are
                 never retried. Off by default.

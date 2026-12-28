@@ -1,7 +1,7 @@
 """The ServerSession.Role (attribute 299) a client asks for in CreateObject (#11).
 
 Reported on a CPU 1214C (6ES7 214-1AG40-0XB0) FW V4.7: role 1 is refused while TIA Portal is
-online, and keeps TIA Portal out while the client is connected; without the attribute both work.
+online; without the attribute both are connected at once.
 """
 
 from __future__ import annotations

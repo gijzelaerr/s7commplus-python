@@ -233,6 +233,38 @@ anything is sent, so a pinned certificate is never used on a plaintext
 connection. The pin is checked right after the TLS handshake, before the session
 is created or a password is sent.
 
+.. _session-role:
+
+Session role and TIA Portal
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A client can ask the PLC for a role in the attribute ``ServerSession.Role`` (299) of
+its CreateObject request. TIA Portal V21 asks for role 1 and an HMI for role 2, in
+captures of a CPU 1211C (FW V4.2 and V4.5) and a CPU 1512SP F-1 PN (FW V1.8).
+
+Releases up to 0.11.0 always asked for role 1. A user with a CPU 1214C (FW V4.7, TLS)
+reported (`#11 <https://github.com/gijzelaerr/s7commplus-python/issues/11>`_) that
+the PLC then refuses the client while TIA Portal is online, with the return value
+``SERVICE_MULTI_ES_NOT_SUPPORTED`` (-134, ES is engineering station).
+TIA Portal in turn could not go online while the client was connected (CPU 1214C, FW V4.6). Without a role
+both were connected at once.
+
+This is not reproduced with TIA Portal on another controller. Two s7commplus clients that
+both ask for role 1 do not refuse each other (CPU 1211C FW V4.7, CPU 1215C FW V4.0, CPU 1511-1 PN FW V2.9).
+
+The clients therefore send no role. ``connect(session_role=...)`` asks for one:
+
+- ``None`` (default): no role. Browsing, reads and subscriptions gave the same results as
+  with role 1 on five controllers (two S7-1200 and three S7-1500, V1 SessionKey and TLS).
+- ``1``: engineering station, as before.
+- ``2``: HMI. On the CPU 1214C it refused writes to variables without "Writable from HMI".
+- ``32``: on the CPU 1214C it also refused reads of variables without "Accessible from
+  HMI", and on three TLS controllers it listed fewer tags. Its official name is unknown.
+
+.. code-block:: python
+
+   client.connect("192.0.2.1", use_tls=True, tls_ca="plc-ca.pem", session_role=2)
+
 .. _automatic-tls:
 
 Automatic TLS selection

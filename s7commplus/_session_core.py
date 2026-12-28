@@ -692,8 +692,8 @@ class SessionCore:
         request += _wstring_attr(296, client_id)  # project name
         request += _wstring_attr(297, "")
         request += _wstring_attr(298, client_id)  # hostname
-        # ServerSession.Role, only when the caller asks for one: role 1 keeps TIA Portal
-        # from going online on an S7-1200 while the session is open (#11).
+        # ServerSession.Role, only when the caller asks for one. TIA Portal asks for role 1, and
+        # an S7-1200 was reported to refuse a client with role 1 while TIA Portal is online (#11).
         if self._requested_session_role is not None:
             request += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(Ids.SERVER_SESSION_ROLE)
             request += bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(self._requested_session_role)
