@@ -7,6 +7,8 @@ import pytest
 
 from s7commplus import Alarm, AlarmNotification, AlarmText, LanguageId
 from s7commplus.alarm import (
+    _Blob,
+    _interpolate_associated_values,
     build_alarm_explore_request,
     build_alarm_subscription_request,
     build_delete_alarm_subscription_request,
@@ -489,3 +491,28 @@ def test_alarm_subscription_layout_by_order_number_on_tls(paom: str, sends_texts
     for conn in (S7CommPlusConnection("127.0.0.1"), S7CommPlusAsyncConnection()):
         conn._server_session_version = _server_session_version(paom)
         assert conn.alarm_texts_and_domain_filter is sends_texts
+
+
+_REAL, _DWORD = 0x02000008, 0x02000006
+
+
+@pytest.mark.parametrize(
+    "text, root_id, value",
+    [
+        ("Level @0%d@", _REAL, struct.pack(">f", float("inf"))),
+        ("Level @0%d@", _REAL, struct.pack(">f", float("nan"))),
+        ("Level @0%c@", _DWORD, b"\xff\xff\xff\xff"),
+        ("Level @0%99999999d@", _DWORD, b"\x00\x00\x00\x01"),
+        ("Level @0%.99999999f@", _REAL, struct.pack(">f", 1.5)),
+        ("Level @" + "0" * 5000 + "%d@", _DWORD, b"\x00\x00\x00\x01"),
+        ("Level @\u0660%d@", _DWORD, b"\x00\x00\x00\x01"),
+    ],
+)
+def test_unusable_associated_value_leaves_the_token(text: str, root_id: int, value: bytes) -> None:
+    """A value a format cannot show leaves its token in the text; it must not make reading alarms fail."""
+    assert _interpolate_associated_values(text, [_Blob(root_id, value)]) == text
+
+
+def test_associated_value_with_width_and_precision() -> None:
+    values = [_Blob(_REAL, struct.pack(">f", 21.5)), _Blob(_DWORD, b"\x00\x00\x12\x34")]
+    assert _interpolate_associated_values("@0%8.2f@ °C, code @1%08X@", values) == "   21.50 °C, code 00001234"

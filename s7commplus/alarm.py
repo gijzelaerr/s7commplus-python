@@ -15,7 +15,10 @@ from .vlq import decode_int32_vlq, decode_int64_vlq, decode_uint32_vlq, decode_u
 
 _ALARM_SUBSCRIPTION_RELATION_ID = 0x7FFFC001
 _ALARM_REFERENCE_RELATION_ID = 0x51010001
-_ASSOCIATED_VALUE_TOKEN = re.compile(r"@(\d+)(%[^@]+)@")
+_ASSOCIATED_VALUE_TOKEN = re.compile(r"@(\d{1,9})(%[^@]+)@", re.ASCII)
+#: A conversion with a width or precision of four digits or more: no alarm text has one, and a huge one
+#: would make a string of that size.
+_HUGE_CONVERSION = re.compile(r"%[^%a-zA-Z]*\d{4}", re.ASCII)
 
 _SOFTDATATYPE_BOOL = 0x02000001
 _SOFTDATATYPE_BYTE = 0x02000002
@@ -419,11 +422,11 @@ def _interpolate_associated_values(text: str, values: Sequence[_Blob]) -> str:
         if index >= len(values):
             return match.group(0)
         value = _decode_associated_value(values[index])
-        if value is None:
+        if value is None or _HUGE_CONVERSION.search(match.group(2)):
             return match.group(0)
         try:
             return match.group(2) % value
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError: an infinite REAL as %d, %c of a large number
             return match.group(0)
 
     return _ASSOCIATED_VALUE_TOKEN.sub(replace, text)
