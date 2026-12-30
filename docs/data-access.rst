@@ -344,6 +344,16 @@ Without a language, ``find`` and ``comments[name]`` use the first language of
 language in the order the comments first use it, so every name defaults to the same
 language wherever it has a text in it. Pass a language to pick another one.
 
+If a project language is missing from ``languages_present``, check the CPU
+properties in TIA Portal under "General" > "Multilingual support". Activating a
+language in the project is not enough: the PLC only holds the texts of the
+languages assigned in that table. Assign the language there, then compile and
+download the project again, which puts the CPU in STOP. TIA Portal limits how many
+languages a CPU takes (2 on a CPU 1214C and 3 on a CPU 1511-1 PN in TIA Portal
+V21.1). This was seen on a CPU 1214C with firmware V4.7 and on a CPU 1511-1 PN
+simulated in PLCSIM Advanced; other CPUs and firmware versions may differ. The
+titles and comments of ``block_properties`` depend on the same setting.
+
 The method is experimental and verified on S7-1200 and S7-1500 V2 TLS sessions only.
 Comments on the fields of a system type such as ``CREF`` are not resolved, and
 V1 SessionKey sessions raise ``NotImplementedError``.
@@ -357,7 +367,7 @@ dialog, by the block's name or number, and returns a
 and work memory in bytes, when the block, its interface and its data were last
 changed and when it was last loaded (aware UTC ``datetime`` objects, with the
 PLC's nanoseconds in the ``*_ns`` fields), the title and comment in every
-project language, and the header's author, family, user-defined ID and version.
+language the PLC holds, and the header's author, family, user-defined ID and version.
 
 .. code-block:: python
 
