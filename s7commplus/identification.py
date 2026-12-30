@@ -87,7 +87,8 @@ class PlcIdentification:
 
     A field is ``None`` when the PLC did not answer the read it comes from:
     some PLCs refuse the I&M1 to I&M3 records and the module name to a session
-    without the access level a password grants. Text fields have their padding
+    without the access level a password grants, and a CPU with no project loaded
+    answers the I&M1 to I&M3 reads with empty records. Text fields have their padding
     removed; an empty string means the field is set to blanks in TIA.
 
     Attributes:

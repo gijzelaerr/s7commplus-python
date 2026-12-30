@@ -418,7 +418,8 @@ plant designation, location identifier, installation date, additional
 information and the CPU's name in the TIA project. It reads the CPU's PROFINET
 I&M0 to I&M3 records and its name with one request each. A read the PLC refuses
 leaves its fields ``None``: a password-protected CPU may answer only I&M0 before
-a login.
+a login. So does an empty I&M1 to I&M3 record, which a CPU 1214C (firmware
+V4.7.3) with no project loaded returns.
 
 ``get_plc_time`` returns the PLC clock as an aware UTC ``datetime``, and
 ``set_plc_time`` sets it from an aware ``datetime``:
