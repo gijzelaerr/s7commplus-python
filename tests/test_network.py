@@ -87,6 +87,12 @@ def test_station_name_from_a_plc_reply() -> None:
     assert parse_station_name(_station_reply(b"PLC3-1500-V29")) == "PLC3-1500-V29"
 
 
+def test_station_name_is_utf8() -> None:
+    """A PLC sends names as UTF-8, as it does a block's (issue #325)."""
+    assert parse_station_name(_station_reply("Förderband".encode())) == "Förderband"
+    assert parse_station_name(_station_reply("Förderband".encode("latin-1"))) == "Förderband"
+
+
 def test_station_name_absent() -> None:
     reply = b"\x00" + bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", 0x30) + encode_uint32_vlq(2166) + b"\x00\x00"
     assert parse_station_name(reply + ATTRIBUTE_7921 + bytes([ElementID.TERMINATING_OBJECT])) is None

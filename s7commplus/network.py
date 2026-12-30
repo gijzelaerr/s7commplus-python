@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .block_properties import _object_attributes
-from .codec import decode_pvalue_sparse_array, decode_pvalue_to_bytes
+from .codec import decode_object_name, decode_pvalue_sparse_array, decode_pvalue_to_bytes
 from .protocol import DataType
 
 #: The CPU object, which names the station.
@@ -112,12 +112,6 @@ def encode_network_parameter_records(parameters: NetworkParameters) -> list[tupl
     return records
 
 
-def _name_text(value: bytes) -> str:
-    """A name attribute's text: UTF-16BE when it holds a zero byte (the emulator), else one byte per character (a PLC)."""
-    text = value.decode("utf-16-be", errors="replace") if b"\x00" in value else value.decode("latin-1")
-    return text.rstrip("\x00")
-
-
 def parse_station_name(response: bytes) -> Optional[str]:
     """The station name in an EXPLORE reply of the CPU object (`STATION_RID`); None when the reply does not carry it.
 
@@ -129,7 +123,7 @@ def parse_station_name(response: bytes) -> Optional[str]:
     if found is None:
         return None
     value, _ = decode_pvalue_to_bytes(response, found[2])
-    return _name_text(value)
+    return decode_object_name(value)
 
 
 def parse_network_parameters(response: bytes) -> NetworkParameters:
