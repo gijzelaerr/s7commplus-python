@@ -284,6 +284,9 @@ def identification_from_replies(replies: dict[int, bytes]) -> PlcIdentification:
 
     A read the PLC refused leaves its fields ``None`` (a CPU 1211C refuses
     some before a password login with ``ACCESS_DENIED``); the refusal is logged.
+    An empty I&M1 to I&M3 record also leaves its fields ``None`` (a CPU 1214C
+    with no project loaded answers those reads with an empty BLOB); an empty
+    I&M0 record is still an error.
 
     Raises:
         S7ProtocolError: If a reply is malformed or carries an unexpected datatype.
@@ -302,6 +305,8 @@ def identification_from_replies(replies: dict[int, bytes]) -> PlcIdentification:
                 module_name = parse_module_name(datatype, value)
             elif datatype != DataType.BLOB:
                 raise ValueError(f"expected the {what} as a BLOB, got datatype 0x{datatype:02X}")
+            elif not value and key != Ids.IM0_DATA:
+                logger.info("The %s is empty", what)
             else:
                 records[key] = value
         return identification_from_records(records, module_name)
