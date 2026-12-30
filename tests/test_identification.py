@@ -100,6 +100,25 @@ def test_a_refused_read_leaves_its_fields_none(caplog: pytest.LogCaptureFixture)
     assert "ACCESS_DENIED" in caplog.text
 
 
+@pytest.mark.parametrize("empty", [Ids.IM1_DATA, Ids.IM2_DATA, Ids.IM3_DATA])
+def test_an_empty_record_leaves_its_fields_none(empty: int, caplog: pytest.LogCaptureFixture) -> None:
+    replies = {Ids.IM0_DATA: IM0_REPLY, Ids.IM1_DATA: IM1_REPLY, Ids.IM2_DATA: IM2_REPLY, Ids.IM3_DATA: IM3_REPLY}
+    replies[empty] = bytes.fromhex("000000140000")
+    caplog.set_level("INFO", logger="s7commplus.identification")
+    result = identification_from_replies(replies)
+    assert result.firmware == "V1.8.4"
+    assert (result.plant_designation is None) == (empty == Ids.IM1_DATA)
+    assert (result.installation_date is None) == (empty == Ids.IM2_DATA)
+    assert (result.additional_information is None) == (empty == Ids.IM3_DATA)
+    assert "is empty" in caplog.text
+
+
+def test_an_empty_im0_record_is_still_an_error() -> None:
+    replies = {Ids.IM0_DATA: bytes.fromhex("000000140000"), Ids.IM1_DATA: IM1_REPLY}
+    with pytest.raises(S7ProtocolError, match="I&M record 0x0020 is 0 bytes"):
+        identification_from_replies(replies)
+
+
 @pytest.mark.parametrize(
     "reply",
     [

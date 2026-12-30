@@ -87,7 +87,8 @@ class PlcIdentification:
 
     A field is ``None`` when the PLC did not answer the read it comes from:
     some PLCs refuse the I&M1 to I&M3 records and the module name to a session
-    without the access level a password grants. Text fields have their padding
+    without the access level a password grants, and a CPU with no project loaded
+    answers the I&M1 to I&M3 reads with empty records. Text fields have their padding
     removed; an empty string means the field is set to blanks in TIA.
 
     Attributes:
@@ -284,6 +285,9 @@ def identification_from_replies(replies: dict[int, bytes]) -> PlcIdentification:
 
     A read the PLC refused leaves its fields ``None`` (a CPU 1211C refuses
     some before a password login with ``ACCESS_DENIED``); the refusal is logged.
+    An empty I&M1 to I&M3 record also leaves its fields ``None`` (a CPU 1214C
+    with no project loaded answers those reads with an empty BLOB); an empty
+    I&M0 record is still an error.
 
     Raises:
         S7ProtocolError: If a reply is malformed or carries an unexpected datatype.
@@ -302,6 +306,8 @@ def identification_from_replies(replies: dict[int, bytes]) -> PlcIdentification:
                 module_name = parse_module_name(datatype, value)
             elif datatype != DataType.BLOB:
                 raise ValueError(f"expected the {what} as a BLOB, got datatype 0x{datatype:02X}")
+            elif not value and key != Ids.IM0_DATA:
+                logger.info("The %s is empty", what)
             else:
                 records[key] = value
         return identification_from_records(records, module_name)
