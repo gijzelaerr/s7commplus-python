@@ -267,6 +267,9 @@ class Ids(IntEnum):
 
     # Data block access sub-areas
     DB_VALUE_ACTUAL = 2550
+    # The start values of a data block (see s7commplus/snapshot.py), next to 2550 (DB_ValueActual) in the same form.
+    # Read from a CPU 1211C FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6 (lab, 2026-12-31).
+    DB_VALUE_INITIAL = 2548
     # Symbolic (LID-based) access to controller areas (I/Q/M). The previous value
     # 2551 was wrong: 2551 is DB_InitialChanged, not a controller-area sub-area, so
     # the PLC rejected every I/Q/M symbolic read/write. ControllerArea_ValueActual
@@ -493,6 +496,9 @@ class Ids(IntEnum):
     # Session's effective protection level, readable via GetVarSubStreamed
     EFFECTIVE_PROTECTION_LEVEL = 1842
     ACTIVE_PROTECTION_LEVEL = 1843
+    # Variable of the client's own session that TIA Portal V21 sets to False before it loads values into a data block
+    # and to Null after (capture of a CPU 1512SP F-1 PN FW V1.8.4, 2026-12-30). The name and meaning are unverified.
+    SESSION_COLLABORATION_TOKEN = 1845
 
     # ServerSessionVersion (struct 314) elements. 315/319 are what the client
     # reads (protocol version, device PAOM string); 316-318 and 320 are the
@@ -565,6 +571,8 @@ FLAGS_34_FUNCTION_CODES: frozenset[int] = frozenset(
         FunctionCode.GET_VAR_SUBSTREAMED,
         FunctionCode.SET_MULTI_VARIABLES,
         FunctionCode.SET_VARIABLE,
+        # not in the reference; TIA Portal V21 sends 0x34 (captures of 2026-12-30, legitimation and data block values)
+        FunctionCode.SET_VAR_SUBSTREAMED,
     }
 )
 

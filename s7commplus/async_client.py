@@ -33,6 +33,7 @@ from .identification import (
     identification_reads,
 )
 from .error import (
+    S7Error,
     S7ConnectionError,
     S7NotConnectedError,
     S7ProtocolError,
@@ -130,6 +131,20 @@ from .connection import (
     _check_plaintext_fallback,
     _resolve_use_tls,
     _request_frame_overhead,
+)
+from .snapshot import (
+    PARTS,
+    DataBlockSnapshot,
+    begin_load_payload,
+    check_layout,
+    end_load_payload,
+    layout_from_replies,
+    layout_payloads,
+    part_from_reply,
+    part_payload,
+    part_size_from_reply,
+    part_size_payload,
+    part_write_payloads,
 )
 from .subscription import (
     SubscriptionDiagnostics,
@@ -1150,6 +1165,93 @@ class S7CommPlusAsyncClient(_ClientMethods):
         connection = self._require_connected()
         response = await connection.send_request(FunctionCode.SET_VARIABLE, payload, integrity_tail=4)
         parse_or_raise_for_return_value(response, "Write of the PLC time")
+
+    @_retry_on_dropped_connection
+    async def take_snapshot(self, block: str | int) -> DataBlockSnapshot:
+        """Read all values of a data block at once, to put them back later with `load_snapshot`.
+
+        .. warning:: This method is **experimental** and may change.
+
+        See `S7CommPlusClient.take_snapshot`.
+        """
+        return await self._read_block_values(await self._datablock_number(block), Ids.DB_VALUE_ACTUAL)
+
+    async def load_snapshot(self, snapshot: DataBlockSnapshot) -> None:
+        """Write all values of a snapshot back to its data block, as TIA Portal's "Load snapshots as actual values" does.
+
+        .. warning:: This method is **experimental** and may change, and has only been tested with the emulator.
+           It overwrites every value of the block.
+
+        See `S7CommPlusClient.load_snapshot`.
+        """
+        connection = self._require_connected()
+        payloads = part_write_payloads(snapshot, self.max_request_bytes, self._frame_overhead())
+        response = await connection.send_request(
+            FunctionCode.SET_VARIABLE, begin_load_payload(connection.session_id), integrity_tail=4
+        )
+        parse_or_raise_for_return_value(response, "Start of loading data block values")
+        attempted: list[str] = []
+        try:
+            layout = await self._read_block_layout(snapshot.number)
+            sizes = {}
+            for part in PARTS:
+                payload = part_size_payload(snapshot.number, part)
+                reply = await connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, payload, integrity_tail=4)
+                sizes[part] = part_size_from_reply(reply, snapshot.number, part)
+            check_layout(snapshot, layout, sizes)
+            for part, name in PARTS.items():
+                attempted.append(name)
+                response = await connection.send_request(FunctionCode.SET_VAR_SUBSTREAMED, payloads[part], integrity_tail=4)
+                parse_or_raise_for_return_value(response, f"Write of the {name} values of DB{snapshot.number}")
+        except Exception as error:
+            if attempted:
+                error.add_note(f"The {' and '.join(attempted)} values of DB{snapshot.number} may have been written")
+            try:
+                payload = end_load_payload(connection.session_id)
+                await connection.send_request(FunctionCode.SET_VARIABLE, payload, integrity_tail=4)
+            except S7Error as ending:
+                logger.debug("Could not end loading data block values: %s", ending)
+            raise
+        response = await connection.send_request(
+            FunctionCode.SET_VARIABLE, end_load_payload(connection.session_id), integrity_tail=4
+        )
+        parse_or_raise_for_return_value(response, "End of loading data block values; the values were written")
+
+    async def reset_to_start_values(self, block: str | int) -> None:
+        """Set all values of a data block to their start values, as TIA Portal's "Load start values as actual values" does.
+
+        .. warning:: This method is **experimental** and may change, and has only been tested with the emulator.
+           It overwrites every value of the block.
+
+        See `S7CommPlusClient.reset_to_start_values`.
+        """
+        await self.load_snapshot(await self._read_block_values(await self._datablock_number(block), Ids.DB_VALUE_INITIAL))
+
+    async def _datablock_number(self, block: str | int) -> int:
+        """The number of a data block given by name or number."""
+        self._require_connected()
+        _check_block(block, "DB")
+        return _block_rid(block, "DB", await self.list_datablocks() if isinstance(block, str) else ()) & 0xFFFF
+
+    async def _read_block_layout(self, number: int) -> tuple[int, int]:
+        """What tells that a data block still has the same layout: its type info RID and layout stamp."""
+        connection = self._require_connected()
+        type_info, stamp = layout_payloads(number)
+        type_info_reply = await connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, type_info, integrity_tail=4)
+        stamp_reply = await connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, stamp, integrity_tail=4)
+        return layout_from_replies(type_info_reply, stamp_reply, number)
+
+    async def _read_block_values(self, number: int, values: int) -> DataBlockSnapshot:
+        """All actual or start values of a data block."""
+        connection = self._require_connected()
+        type_info_rid, layout_stamp = await self._read_block_layout(number)
+        parts = {}
+        for part, name in PARTS.items():
+            reply = await connection.send_request(
+                FunctionCode.GET_VAR_SUBSTREAMED, part_payload(number, values, part), integrity_tail=4
+            )
+            parts[name] = part_from_reply(reply, number, part)
+        return DataBlockSnapshot(number, type_info_rid, layout_stamp, **parts)
 
     async def request_operating_state(self, state: int) -> OperatingStateChange:
         """Send an operating-state (RUN/STOP) request and return the raw exchange.

@@ -210,11 +210,15 @@ def _integrity_id_follows_body(family: Optional[KeyFamily], function_code: int) 
     (s7commplus-lean docs/plans/implementation.md, "Captured on 2026-12-06";
     the id is the request's id plus the sequence number, "Reply IntegrityId
     values"). Read as a leading IntegrityId, a short non-zero return value was
-    dropped and the reply's IntegrityId reported in its place.
+    dropped and the reply's IntegrityId reported in its place. SetVarSubStreamed
+    replies do too: a CPU 1512SP F-1 PN FW V1.8.4 (family 00) answers a write of
+    data block values with ``00 49 00000000``, and it and a CPU 1215C FW V4.0
+    a legitimation with ``9381a080808f9480 00 10 00000000``, in TIA Portal V21
+    captures (2026-12-30).
     """
     if family == KeyFamily.PLCSIM:
         return True
-    if function_code == FunctionCode.GET_VAR_SUBSTREAMED:
+    if function_code in (FunctionCode.GET_VAR_SUBSTREAMED, FunctionCode.SET_VAR_SUBSTREAMED):
         return family in (KeyFamily.S7_1500, KeyFamily.S7_1200)
     if family == KeyFamily.S7_1500:
         return function_code in _WRITE_CLASS_FUNCTIONS

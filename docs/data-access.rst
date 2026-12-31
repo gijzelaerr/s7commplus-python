@@ -500,6 +500,39 @@ and "Memory" pages for a CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1215C FW V4.0. A 
 FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6, all with TLS, answer
 the same reads.
 
+Data block snapshots and start values
+-------------------------------------
+
+``take_snapshot`` reads all values of a data block at once, and ``load_snapshot`` writes them back
+later, as TIA Portal's "Snapshot of the actual values" and "Load snapshots as actual values" do.
+``reset_to_start_values`` sets the block to the start values in the PLC, those of its last download:
+
+.. code-block:: python
+
+    snapshot = client.take_snapshot("Recipe")   # or client.take_snapshot(8)
+    ...
+    client.load_snapshot(snapshot)
+    client.reset_to_start_values("Recipe")
+
+.. warning::
+
+   Loading and resetting overwrite every value of the block, the retentive ones too, also while the
+   program runs, and are experimental: they send TIA Portal's requests but have only been tested with
+   the emulator. Try them on a controller where that is safe.
+
+The :class:`~s7commplus.DataBlockSnapshot` holds the PLC's own bytes. Your program keeps it: the PLC
+stores no copy and TIA's snapshot column does not show it. It loads only into the block it was taken
+from, and only as long as the layout of that block is the same; otherwise ``load_snapshot`` raises
+``ValueError`` and writes nothing.
+
+The values go out in up to three requests: the classic, the retentive and the other values. A part
+that does not fit in one request, about 850 bytes with the default ``max_request_bytes``, raises
+``ValueError`` before anything is sent, because no PLC has been seen taking a larger one. Taking a
+snapshot has no such limit.
+
+Snapshots and start values were read from a CPU 1211C FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP
+F-1 PN FW V4.1.6, all with TLS.
+
 Station name and network parameters
 -----------------------------------
 

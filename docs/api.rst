@@ -30,6 +30,8 @@ Clients
 .. autoclass:: s7commplus.MemoryArea
    :members: free
 
+.. autoclass:: s7commplus.DataBlockSnapshot
+
 Symbolic tags
 -------------
 
