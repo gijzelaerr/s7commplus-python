@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from typing import Any
 
+from ..client import S7CommPlusClient as Client
+from ..cpu_usage import CycleTime, MemoryUsage
+from ..error import S7ReturnValueError
 from ..protocol import AccessLevel
 from ._common import EXIT_OK, Subparsers, add_command, add_connection_options, open_client, print_json
 
@@ -28,6 +32,22 @@ def _protection(level: int | None) -> str | None:
         return str(level)
 
 
+def _cycle_time(client: Client) -> CycleTime:
+    """The cycle time, without values when the PLC refuses the read, e.g. before a login."""
+    try:
+        return client.get_cycle_time()
+    except S7ReturnValueError:
+        return CycleTime()
+
+
+def _memory_usage(client: Client) -> MemoryUsage:
+    """The memory usage, without values when the PLC refuses the read, e.g. before a login."""
+    try:
+        return client.get_memory_usage()
+    except S7ReturnValueError:
+        return MemoryUsage()
+
+
 def run(args: argparse.Namespace) -> int:
     """Print the device, CPU state and session details the connection already knows."""
     with open_client(args) as client:
@@ -49,6 +69,8 @@ def run(args: argparse.Namespace) -> int:
             "family": device.family if device else None,
             "device_string": device.device_string if device else None,
             "cpu_state": client.get_cpu_state(),
+            "cycle_time_ms": asdict(_cycle_time(client)),
+            "memory_bytes": asdict(_memory_usage(client)),
             "protocol_version": client.protocol_version,
             "tls": client.tls_active,
             "tls_certificate_sha256": fingerprint.hex() if fingerprint else None,
@@ -73,6 +95,8 @@ def run(args: argparse.Namespace) -> int:
         "additional_information": "Additional information",
         "family": "Family",
         "cpu_state": "CPU state",
+        "cycle_time_ms": "Cycle time",
+        "memory_bytes": "Memory in use",
         "protocol_version": "Protocol version",
         "tls": "TLS",
         "tls_certificate_sha256": "Certificate SHA-256",
@@ -84,6 +108,10 @@ def run(args: argparse.Namespace) -> int:
     width = max(len(label) for label in labels.values())
     for key, label in labels.items():
         value = info[key]
+        if key == "cycle_time_ms":
+            value = ", ".join(f"{name} {time:g} ms" for name, time in value.items() if time is not None) or None
+        elif key == "memory_bytes":
+            value = ", ".join(f"{name} {area['used']} of {area['total']} bytes" for name, area in value.items() if area) or None
         if value is None:
             continue
         if isinstance(value, bool):

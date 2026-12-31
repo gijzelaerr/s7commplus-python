@@ -13,6 +13,17 @@ from collections.abc import AsyncIterator, Collection, Coroutine, Iterable, Mapp
 from typing import Any, Awaitable, Callable, Concatenate, Literal, Optional, ParamSpec, TypeVar
 
 from .devices import DeviceInfo
+from .cpu_usage import (
+    CYCLE_TIME_VARIABLES,
+    MEMORY_CARD_VARIABLES,
+    MEMORY_VARIABLES,
+    CycleTime,
+    MemoryUsage,
+    cycle_time_from_values,
+    memory_usage_from_values,
+    variables_from_reply,
+    variables_read_payload,
+)
 from .identification import (
     PlcIdentification,
     clock_from_reply,
@@ -1060,6 +1071,61 @@ class S7CommPlusAsyncClient(_ClientMethods):
         connection = self._require_connected()
         reply = await connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, clock_read_payload(), integrity_tail=4)
         return clock_from_reply(reply)
+
+    @_retry_on_dropped_connection
+    async def get_cycle_time(self) -> CycleTime:
+        """Read the CPU's cycle time: current, shortest and longest, and the configured limits.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.cpu_usage` for the PLCs seen.
+
+        These are the values of TIA Portal's "Online & diagnostics" page "Cycle time". Sends one request.
+
+        Returns:
+            A :class:`~s7commplus.CycleTime`, in milliseconds.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the read, e.g. for lack of access.
+            S7ProtocolError: If the reply is malformed.
+        """
+        values = await self._read_cpu_variables(Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, CYCLE_TIME_VARIABLES, "Read of the cycle time")
+        return cycle_time_from_values(values)
+
+    @_retry_on_dropped_connection
+    async def get_memory_usage(self) -> MemoryUsage:
+        """Read how much of the CPU's load, work and retain memory is in use.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.cpu_usage` for the PLCs seen.
+
+        These are the values of TIA Portal's "Online & diagnostics" page "Memory". Sends two requests.
+
+        Example::
+
+            usage = client.get_memory_usage()
+            if usage.work is not None:
+                print(f"{usage.work.used} of {usage.work.total} bytes of work memory in use")
+
+        Returns:
+            A :class:`~s7commplus.MemoryUsage`. An S7-1200 reports no separate `code` and `data`.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the read, e.g. for lack of access.
+            S7ProtocolError: If a reply is malformed.
+        """
+        values = await self._read_cpu_variables(Ids.NATIVE_THE_CPU_COMMON_RID, MEMORY_VARIABLES, "Read of the memory usage")
+        # only an S7-1500's load memory needs the card, so a refusal is no error
+        card = await self._read_cpu_variables(Ids.NATIVE_THE_CARD_READER_WRITER_RID, MEMORY_CARD_VARIABLES)
+        return memory_usage_from_values(values | card)
+
+    async def _read_cpu_variables(
+        self, object_id: int, variables: Sequence[int], operation: Optional[str] = None
+    ) -> dict[int, int]:
+        """The values of several variables of one CPU object; without ``operation`` a refusal gives none."""
+        connection = self._require_connected()
+        payload = variables_read_payload(object_id, variables, connection.object_qualifier_version)
+        reply = await connection.send_request(FunctionCode.GET_MULTI_VARIABLES, payload)
+        return variables_from_reply(reply, variables, operation)
 
     async def set_plc_time(self, value: datetime.datetime) -> None:
         """Set the PLC's clock, as TIA Portal's "Set time" does.

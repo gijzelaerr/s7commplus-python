@@ -25,6 +25,7 @@ from .blob_decompressor import (
     iter_preset_streams,
 )
 from .block_properties import BlockProperties, DataBlockKind
+from .cpu_usage import CycleTime, MemoryArea, MemoryUsage
 from .network import NetworkParameters
 from .block_interface import BlockInterface, BlockInterfaceError, Member, block_interface_from_explore, resolve_id_path
 from .catalog import ArrayDimension, SymbolCatalog, SymbolicTag, TagResult
@@ -77,6 +78,7 @@ __all__ = [
     "CPUState",
     "Client",
     "Comments",
+    "CycleTime",
     "DBWriteItem",
     "DataBlock",
     "DataBlockKind",
@@ -84,6 +86,8 @@ __all__ = [
     "ExploreDataBlock",
     "LanguageId",
     "Member",
+    "MemoryArea",
+    "MemoryUsage",
     "NetworkParameters",
     "OperatingStateChange",
     "PresetIdentity",

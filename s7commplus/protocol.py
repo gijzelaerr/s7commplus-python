@@ -330,6 +330,29 @@ class Ids(IntEnum):
     # 1970-01-01 UTC. TIA sets it with SetVariable and follows it with a
     # subscription. Source: TIA Portal V21 "Set time" captures of the same two PLCs.
     CPU_COMMON_TIME = 2421
+    # What TIA Portal's "Online & diagnostics" pages "Memory" and "Cycle time" follow with a
+    # subscription, on theCPUcommon (50), the card reader/writer (51) and theCPUexecUnit (52): sizes in
+    # bytes (UDInt, or ULInt for 2344 of an S7-1500) and times in nanoseconds (TimeSpan). The names
+    # describe the row of the page each value matched; no source names them. The CODE and DATA ones
+    # and those of the card are of an S7-1500 only. Source: TIA Portal V21 captures of a CPU 1512SP
+    # F-1 PN FW V1.8.4 and a CPU 1215C FW V4.0 (2026-12-30) with screenshots of the pages.
+    CPU_COMMON_LOAD_MEMORY_SIZE = 2343
+    CPU_COMMON_LOAD_MEMORY_USED = 2344
+    CPU_COMMON_RETAIN_MEMORY_SIZE = 2416
+    CPU_COMMON_RETAIN_MEMORY_USED = 2417
+    CPU_COMMON_WORK_MEMORY_SIZE = 2418
+    CPU_COMMON_WORK_MEMORY_USED = 2419
+    CPU_COMMON_CODE_MEMORY_SIZE = 4554
+    CPU_COMMON_DATA_MEMORY_SIZE = 4555
+    CPU_COMMON_DATA_MEMORY_USED = 4556
+    CPU_COMMON_CODE_MEMORY_USED = 4557
+    CARD_READER_WRITER_CARD_SIZE = 2116
+    CARD_READER_WRITER_CARD_USED = 2117
+    CPU_EXEC_UNIT_CYCLE_MONITORING_TIME = 2171
+    CPU_EXEC_UNIT_MINIMUM_CYCLE_TIME = 2172
+    CPU_EXEC_UNIT_LONGEST_CYCLE_TIME = 2173
+    CPU_EXEC_UNIT_SHORTEST_CYCLE_TIME = 2174
+    CPU_EXEC_UNIT_CURRENT_CYCLE_TIME = 2175
 
     # Object attributes for EXPLORE responses
     OBJECT_VARIABLE_TYPE_NAME = 233

@@ -41,6 +41,8 @@ READS = {
     "get_station_name",
     "get_network_parameters",
     "get_plc_time",
+    "get_cycle_time",
+    "get_memory_usage",
 }
 WRITES = (
     "db_write",
