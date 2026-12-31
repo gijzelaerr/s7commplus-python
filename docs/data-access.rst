@@ -509,6 +509,7 @@ later, as TIA Portal's "Snapshot of the actual values" and "Load snapshots as ac
 
 .. code-block:: python
 
+    client.connect("192.0.2.1", use_tls=True, tls_ca="plc-ca.pem", session_role=1)
     snapshot = client.take_snapshot("Recipe")   # or client.take_snapshot(8)
     ...
     client.load_snapshot(snapshot)
@@ -517,8 +518,15 @@ later, as TIA Portal's "Snapshot of the actual values" and "Load snapshots as ac
 .. warning::
 
    Loading and resetting overwrite every value of the block, the retentive ones too, also while the
-   program runs, and are experimental: they send TIA Portal's requests but have only been tested with
-   the emulator. Try them on a controller where that is safe.
+   program runs, and are experimental. Try them on a controller where that is safe.
+
+Loading and resetting need ``session_role=1`` (see :ref:`session-role`); taking a snapshot does not. They
+were tested with one block of 268 bytes, which got its old values back:
+
+- CPU 1511-1 PN FW V2.9.9 and CPU 1512SP F-1 PN FW V4.1.6, both with TLS: they work with role 1. The first
+  one refuses them without a role; the second was not tried without one.
+- CPU 1211C FW V4.7, with TLS: it refuses them, with and without role 1, before anything is written. No other
+  S7-1200 was tried.
 
 The :class:`~s7commplus.DataBlockSnapshot` holds the PLC's own bytes. Your program keeps it: the PLC
 stores no copy and TIA's snapshot column does not show it. It loads only into the block it was taken

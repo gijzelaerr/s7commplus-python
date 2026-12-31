@@ -137,6 +137,7 @@ from .snapshot import (
     DataBlockSnapshot,
     begin_load_payload,
     check_layout,
+    check_load_started,
     end_load_payload,
     layout_from_replies,
     layout_payloads,
@@ -1179,8 +1180,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
     async def load_snapshot(self, snapshot: DataBlockSnapshot) -> None:
         """Write all values of a snapshot back to its data block, as TIA Portal's "Load snapshots as actual values" does.
 
-        .. warning:: This method is **experimental** and may change, and has only been tested with the emulator.
-           It overwrites every value of the block.
+        .. warning:: This method is **experimental** and may change. It overwrites every value of the block, and
+           needs a connection made with ``session_role=1``.
 
         See `S7CommPlusClient.load_snapshot`.
         """
@@ -1189,7 +1190,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         response = await connection.send_request(
             FunctionCode.SET_VARIABLE, begin_load_payload(connection.session_id), integrity_tail=4
         )
-        parse_or_raise_for_return_value(response, "Start of loading data block values")
+        check_load_started(response)
         attempted: list[str] = []
         try:
             layout = await self._read_block_layout(snapshot.number)
@@ -1220,8 +1221,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
     async def reset_to_start_values(self, block: str | int) -> None:
         """Set all values of a data block to their start values, as TIA Portal's "Load start values as actual values" does.
 
-        .. warning:: This method is **experimental** and may change, and has only been tested with the emulator.
-           It overwrites every value of the block.
+        .. warning:: This method is **experimental** and may change. It overwrites every value of the block, and
+           needs a connection made with ``session_role=1``.
 
         See `S7CommPlusClient.reset_to_start_values`.
         """

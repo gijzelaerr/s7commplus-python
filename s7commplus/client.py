@@ -127,6 +127,7 @@ from .snapshot import (
     DataBlockSnapshot,
     begin_load_payload,
     check_layout,
+    check_load_started,
     end_load_payload,
     layout_from_replies,
     layout_payloads,
@@ -2188,9 +2189,12 @@ class S7CommPlusClient(_ClientMethods):
     def load_snapshot(self, snapshot: DataBlockSnapshot) -> None:
         """Write all values of a snapshot back to its data block, as TIA Portal's "Load snapshots as actual values" does.
 
-        .. warning:: This method is **experimental** and has only been tested with the emulator. It overwrites
-           every value of the block, also while the program runs, and also those tags TIA shows as not
-           writable. Use it only on a controller where that is safe.
+        .. warning:: This method is **experimental**. It overwrites every value of the block, also while the
+           program runs, and also those tags TIA shows as not writable. Use it only on a controller where that is safe.
+
+        Connect with ``session_role=1`` (engineering station) for this. It was tested so on a CPU 1511-1 PN FW V2.9.9,
+        which refuses it without the role, and on a CPU 1512SP F-1 PN FW V4.1.6. A CPU 1211C FW V4.7 refuses it
+        with the role too, before anything is written.
 
         The block must still have the layout it had when the snapshot was taken; that is checked first.
         Its values go out in up to three requests, so the program can see new and old values together for
@@ -2210,7 +2214,7 @@ class S7CommPlusClient(_ClientMethods):
         connection = self._require_connected()
         payloads = part_write_payloads(snapshot, self.max_request_bytes, self._frame_overhead())
         response = connection.send_request(FunctionCode.SET_VARIABLE, begin_load_payload(connection.session_id), integrity_tail=4)
-        parse_or_raise_for_return_value(response, "Start of loading data block values")
+        check_load_started(response)
         attempted: list[str] = []
         try:
             layout = self._read_block_layout(snapshot.number)
@@ -2239,12 +2243,11 @@ class S7CommPlusClient(_ClientMethods):
     def reset_to_start_values(self, block: str | int) -> None:
         """Set all values of a data block to their start values, as TIA Portal's "Load start values as actual values" does.
 
-        .. warning:: This method is **experimental** and has only been tested with the emulator. It overwrites
-           every value of the block, the retentive ones too, also while the program runs. Use it only on a
-           controller where that is safe.
+        .. warning:: This method is **experimental**. It overwrites every value of the block, the retentive ones
+           too, also while the program runs. Use it only on a controller where that is safe.
 
         The start values are those in the PLC, which are the project's as of the last download of the block.
-        They are written as `load_snapshot` writes a snapshot, with the same checks and errors.
+        They are written as `load_snapshot` writes a snapshot: with the same session role, PLCs, checks and errors.
 
         Args:
             block: The data block's name or number. A name is looked up with `list_datablocks` first.
