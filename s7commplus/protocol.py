@@ -421,6 +421,9 @@ class Ids(IntEnum):
     FC_CLASS_RID = 2579
     CYCLIC_OB_CLASS_RID = 2640
     PROGRAM_CYCLE_OB_CLASS_RID = 2647
+    # ClassIds of the motion control OBs MC_Servo (OB 91) and MC_Interpolator (OB 92), seen on a CPU 1512SP F-1 PN FW V4.1.6
+    MC_SERVO_OB_CLASS_RID = 4637
+    MC_INTERPOLATOR_OB_CLASS_RID = 4639
     UDT_CLASS_RID = 3932
     # ClassId of a technology object's data block (e.g. a SpeedAxis), seen on a CPU 1512SP F-1 PN FW V4.1.6
     TECHNOLOGY_OBJECT_CLASS_RID = 4600

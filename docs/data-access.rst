@@ -390,9 +390,22 @@ language the PLC holds, and the header's author, family, user-defined ID and ver
    fb = client.block_properties("Motor", block_type="FB")  # or block_type="FC" / "OB", by name or number
 
 A number means a data block unless ``block_type`` says otherwise. ``block_type``
-on the result is ``"DB"``, ``"FB"``, ``"FC"`` or ``"OB"``. Only a program-cycle OB
-has been seen on a PLC; an OB of another class than that or a cyclic-interrupt OB
-is not found (``KeyError``).
+on the result is ``"DB"``, ``"FB"``, ``"FC"``, ``"OB"``, or ``"SFB"`` or ``"SFC"`` for a
+system block, such as Program_Alarm or the blocks of the F-runtime. ``block_type="FB"``
+and ``"FC"`` find a system block too when no other block has the name or number.
+Only program-cycle, cyclic-interrupt, MC_Servo and MC_Interpolator OBs have been seen
+on a PLC; another OB is not found (``KeyError``).
+
+``is_failsafe`` says whether the block belongs to the safety program, and
+``class_flags`` holds the PLC's flags it comes from. The objects that
+``list_datablocks`` and ``program_objects`` return have ``block_type``,
+``is_failsafe`` and ``class_flags`` too, without another request:
+
+.. code-block:: python
+
+   for block in client.program_objects():
+       if block.is_failsafe and block.block_type:
+           print(block.block_type, block.number, block.name)
 
 For a data block, ``db_kind`` says what kind it is, a
 :class:`~s7commplus.DataBlockKind`: ``"global"``, ``"instance"`` (the instance DB of

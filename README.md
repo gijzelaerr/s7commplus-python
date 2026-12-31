@@ -65,7 +65,8 @@ them, and what kind of data block it is (experimental):
 props = client.block_properties("Data_block_1")
 props.load_memory, props.work_memory, props.last_loaded, props.title.get("en-US")
 props.db_kind, props.db_type_name  # e.g. "instance" and "Motor": global, instance or UDT-typed
-client.block_properties("Motor", block_type="FB")  # FBs, FCs and OBs too
+client.block_properties("Motor", block_type="FB")  # FBs, FCs, OBs, SFBs and SFCs too
+props.is_failsafe  # whether it belongs to the safety program
 ```
 
 Some older PLCs advertise only their SessionKey family, or no key at all,

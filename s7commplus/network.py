@@ -118,7 +118,7 @@ def parse_station_name(response: bytes) -> Optional[str]:
     Raises:
         ValueError: If the reply holds no such object or is cut short inside it.
     """
-    _class_id, attributes = _object_attributes(response, STATION_RID)
+    _class_id, _class_flags, attributes = _object_attributes(response, STATION_RID)
     found = attributes.get(STATION_NAME_ATTRIBUTE)
     if found is None:
         return None
@@ -133,7 +133,7 @@ def parse_network_parameters(response: bytes) -> NetworkParameters:
         ValueError: If the reply holds no such object, does not carry attribute 3586 as a sparse array of BLOBs,
             or its records are malformed (see `decode_network_parameter_records`).
     """
-    _class_id, attributes = _object_attributes(response, NETWORK_PARAMETERS_RID)
+    _class_id, _class_flags, attributes = _object_attributes(response, NETWORK_PARAMETERS_RID)
     found = attributes.get(NETWORK_PARAMETERS_ATTRIBUTE)
     if found is None:
         raise ValueError("The reply does not carry the network parameters (attribute 3586)")

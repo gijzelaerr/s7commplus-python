@@ -59,10 +59,12 @@ from .network import (
 )
 from .block_properties import (
     BLOCK_PROPERTY_ATTRIBUTES,
-    BLOCK_TYPE_CLASSES,
+    BLOCK_TYPES,
     BlockProperties,
+    block_type_of,
     DataBlockKind,
     datablock_kind_from_type_info,
+    failsafe_from_class_flags,
     parse_block_properties,
 )
 from .comments import CommentCollector, Comments, collect_comments
@@ -151,6 +153,8 @@ class ProgramObject(Mapping[str, Any]):
             It repeats the low 16 bits of a block's RelationId, so equality ignores it.
         type_info_rid: A data block's type info (attribute 7833), as `BlockProperties.type_info_rid`;
             None when the reply does not carry it. Equality ignores it.
+        class_flags: ClassFlags of the object as the PLC sent them (see `is_failsafe`); None for an
+            object that did not come from a PLC. Equality ignores it.
     """
 
     rid: int
@@ -161,6 +165,18 @@ class ProgramObject(Mapping[str, Any]):
     unlinked: bool = False
     block_number: int | None = dataclasses.field(default=None, compare=False)
     type_info_rid: int | None = dataclasses.field(default=None, compare=False)
+    class_flags: int | None = dataclasses.field(default=None, compare=False)
+
+    @property
+    def block_type(self) -> str | None:
+        """``"DB"``, ``"FB"``, ``"FC"``, ``"OB"``, ``"SFB"`` or ``"SFC"``, as `BlockProperties.block_type`;
+        None for an object that is not a block, or a block of a class not seen before."""
+        return block_type_of(self.class_id, self.rid)
+
+    @property
+    def is_failsafe(self) -> bool | None:
+        """Whether this is a failsafe block, as `class_flags` marks it; None when they are unknown."""
+        return failsafe_from_class_flags(self.class_flags)
 
     @property
     def db_kind(self) -> DataBlockKind | None:
@@ -212,7 +228,7 @@ class ProgramObject(Mapping[str, Any]):
 
 
 # ProgramObject fields that the deprecated dict interface does not list
-_PROGRAM_OBJECT_ATTRIBUTE_ONLY = frozenset({"type_info_rid"})
+_PROGRAM_OBJECT_ATTRIBUTE_ONLY = frozenset({"type_info_rid", "class_flags"})
 
 
 # How often set_plc_operating_state() reads the state back while it waits.
@@ -2238,14 +2254,17 @@ class S7CommPlusClient(_ClientMethods):
            program-cycle OB on FW V1.8 without TLS and FW V2.9 over TLS.
 
         Sends one EXPLORE of the block. A data block given by name is first looked up with
-        `list_datablocks`, and an FB, FC or OB, by name or number, with `program_objects`;
+        `list_datablocks`, and any other block, by name or number, with `program_objects`;
         each sends one more.
 
         For a data block, `BlockProperties.db_kind` says whether it is a global DB, the instance
         DB of an FB or a DB typed with a UDT, and `BlockProperties.db_type_name` names that FB or UDT.
 
-        An OB is found only if its ClassId is that of a program-cycle OB (2647, seen on a PLC) or
-        a cyclic-interrupt OB (2640, unverified); other OBs raise `KeyError`.
+        ``"FB"`` and ``"FC"`` also find a system block (``"SFB"``, ``"SFC"``) when no other block has the
+        name or number, and `BlockProperties.block_type` tells which it is.
+
+        An OB is found only if it is a program-cycle, cyclic-interrupt, MC_Servo or MC_Interpolator OB;
+        other OBs, not seen on a PLC, raise `KeyError`.
 
         Example::
 
@@ -2256,7 +2275,7 @@ class S7CommPlusClient(_ClientMethods):
 
         Args:
             block: The block's name, or its number.
-            block_type: ``"DB"`` (the default), ``"FB"``, ``"FC"`` or ``"OB"``.
+            block_type: ``"DB"`` (the default), ``"FB"``, ``"FC"``, ``"OB"``, ``"SFB"`` or ``"SFC"``.
 
         Returns:
             The block's properties; see `BlockProperties` for what each field holds.
@@ -2267,7 +2286,7 @@ class S7CommPlusClient(_ClientMethods):
             TypeError: If `block` is neither a name nor a number.
             ValueError: If `block_type` is not one of those, the number is not 1 to 65535, or the
                 reply is truncated or malformed.
-            KeyError: If no block of that type has that name, or no FB, FC or OB has that number.
+            KeyError: If no block of that type has that name, or none other than a DB has that number.
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a DB that does not exist.
         """
         connection = self._require_connected()
@@ -3373,10 +3392,10 @@ def _check_block(block: str | int, block_type: str) -> None:
 
     Raises:
         TypeError: If `block` is neither a name nor a number.
-        ValueError: If `block_type` is not DB, FB, FC or OB, or the number is not 1 to 65535.
+        ValueError: If `block_type` is not one of `BLOCK_TYPES`, or the number is not 1 to 65535.
     """
-    if block_type not in BLOCK_TYPE_CLASSES:
-        raise ValueError(f"Block type {block_type!r} is not one of {', '.join(BLOCK_TYPE_CLASSES)}")
+    if block_type not in BLOCK_TYPES:
+        raise ValueError(f"Block type {block_type!r} is not one of {', '.join(BLOCK_TYPES)}")
     if isinstance(block, bool) or not isinstance(block, (int, str)):
         raise TypeError(f"Expected a block name or number, got {type(block).__name__}")
     if isinstance(block, int) and not 0 < block <= 0xFFFF:
@@ -3443,12 +3462,13 @@ def _block_rid(block: str | int, block_type: str, objects: Iterable[ProgramObjec
             if obj.is_datablock and obj.name == block:
                 return obj.rid
         raise KeyError(f"No data block named {block!r}")
-    # FBs sit in more than one RID area (FB 700 of a test program in 0x8A20, others in 0x8A12),
-    # so their RID is looked up, not built from the number
-    classes = BLOCK_TYPE_CLASSES[block_type]
-    for obj in objects:
-        if obj.class_id in classes and (obj.name == block if isinstance(block, str) else obj.block_number == block):
-            return obj.rid
+    # TIA Portal shows some system FBs, such as Program_Alarm, as FBs, and an OB's class is not known
+    # from its number, so the block is looked up. "FB" and "FC" find a system block when no other has the name or number.
+    matches = [obj for obj in objects if (obj.name == block if isinstance(block, str) else obj.block_number == block)]
+    for wanted in (block_type, f"S{block_type}"):
+        for obj in matches:
+            if obj.block_type == wanted:
+                return obj.rid
     raise KeyError(f"No {block_type} named {block!r}" if isinstance(block, str) else f"No {block_type} numbered {block}")
 
 
@@ -3465,7 +3485,8 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
     """Parse an EXPLORE response's PObject tree into its objects, each listed when it closes.
 
     Walks StartOfObject / Attribute / TerminatingObject keeping a stack of
-    ``[relation_id, class_id, name, language, knowhow, unlinked, block_number, type_info_rid]``. The name comes from the
+    ``[relation_id, class_id, name, language, knowhow, unlinked, block_number, type_info_rid,
+    class_flags]``. The name comes from the
     ObjectVariableTypeName attribute (the first step of the symbol-tree browse). Children close,
     and so are listed, before their parent. The walk stops at the first attribute value the
     codec cannot decode, and logs a warning when it does or when objects are left open.
@@ -3478,7 +3499,7 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
         offset += consumed
 
     objects: list[ProgramObject] = []
-    # Each stack entry: [relation_id, class_id, name, language, knowhow, unlinked, block_number, type_info_rid]
+    # Each stack entry: [relation_id, class_id, name, language, knowhow, unlinked, block_number, type_info_rid, class_flags]
     stack: list[list[Any]] = []
     while offset < len(response):
         tag = response[offset]
@@ -3491,11 +3512,11 @@ def _parse_program_objects(response: bytes) -> list[ProgramObject]:
             offset += 4
             class_id, consumed = decode_uint32_vlq(response, offset)
             offset += consumed
-            _class_flags, consumed = decode_uint32_vlq(response, offset)  # ClassFlags
+            class_flags, consumed = decode_uint32_vlq(response, offset)
             offset += consumed
             _attr_id, consumed = decode_uint32_vlq(response, offset)  # AttributeId
             offset += consumed
-            stack.append([relid, class_id, "", None, False, False, None, None])
+            stack.append([relid, class_id, "", None, False, False, None, None, class_flags])
 
         elif tag == ElementID.TERMINATING_OBJECT:
             offset += 1

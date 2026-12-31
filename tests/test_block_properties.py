@@ -15,7 +15,7 @@ import pytest
 from s7commplus import AsyncClient, BlockProperties, Client, DataBlockKind, S7ReturnValueError, Server
 from s7commplus.blob_decompressor import compress_blob
 from s7commplus.block_properties import BLOCK_PROPERTY_ATTRIBUTES, language_tag, parse_block_properties
-from s7commplus.client import _build_explore_request
+from s7commplus.client import ProgramObject, _build_explore_request
 from s7commplus.codec import decode_pvalue_sparse_array, encode_pvalue_blob, encode_pvalue_sparse_wstrings
 from s7commplus.protocol import DataType, ElementID, Ids, ProtocolVersion
 from s7commplus.vlq import encode_uint32_vlq
@@ -426,7 +426,10 @@ def server(request: pytest.FixtureRequest) -> Generator[tuple[Server, dict[str, 
     db.comments = {1033: "Ä comment"}
     db.ident_es = IDENT_ES
     srv.register_program_object(0x8A12003C, Ids.FB_CLASS_RID, "Counter", number=60)
-    srv.register_program_object(0x8A2002BC, Ids.FB_CLASS_RID, "Alarm", number=700)
+    srv.register_program_object(0x8A2002BC, Ids.FB_CLASS_RID, "Program_Alarm", number=700, class_flags=0x22)
+    srv.register_program_object(0x8A207FFF, Ids.FB_CLASS_RID, "F_CTRL_1", number=32767, class_flags=0x40000022)
+    srv.register_program_object(0x8A218000, Ids.FC_CLASS_RID, "F_JL_CORR", number=32768, class_flags=0x40000022)
+    srv.register_program_object(0x8A32005B, Ids.MC_SERVO_OB_CLASS_RID, "MC_Servo", number=91, class_flags=0x20)
     srv.register_program_object(0x8A130001, Ids.FC_CLASS_RID, "Scale", number=1)
     srv.register_program_object(0x8A320001, Ids.PROGRAM_CYCLE_OB_CLASS_RID, "Main", number=1)
     if tls:
@@ -460,9 +463,11 @@ def test_sync_by_name_and_number(server: tuple[Server, dict[str, Any]]) -> None:
     [
         ("Counter", "FB", 0x8A12003C),
         (60, "FB", 0x8A12003C),
-        (700, "FB", 0x8A2002BC),
+        (700, "SFB", 0x8A2002BC),
+        ("F_JL_CORR", "SFC", 0x8A218000),
         (1, "FC", 0x8A130001),
         ("Main", "OB", 0x8A320001),
+        (91, "OB", 0x8A32005B),
     ],
 )
 def test_sync_code_blocks(server: tuple[Server, dict[str, Any]], block: str | int, block_type: str, rid: int) -> None:
@@ -475,6 +480,40 @@ def test_sync_code_blocks(server: tuple[Server, dict[str, Any]], block: str | in
     assert send_request.call_count == 2
     assert send_request.call_args.args[1] == _build_explore_request(rid, list(BLOCK_PROPERTY_ATTRIBUTES))
     assert (props.number, props.block_type, props.db_kind) == (rid & 0xFFFF, block_type, None)
+
+
+def test_fb_and_fc_find_a_system_block_without_another_match(server: tuple[Server, dict[str, Any]]) -> None:
+    server[0].register_program_object(0x8A128000, Ids.FB_CLASS_RID, "FB1_C", number=32767)
+    with Client() as client:
+        client.connect("127.0.0.1", **server[1])
+        alarm = client.block_properties("Program_Alarm", block_type="FB")
+        fc = client.block_properties(32768, block_type="FC")
+        # a block of the program goes before a system block with the same number, which is listed first
+        both = client.block_properties(32767, block_type="FB")
+    assert (alarm.block_type, alarm.class_flags, alarm.is_failsafe) == ("SFB", 0x22, False)
+    assert (fc.block_type, fc.class_flags, fc.is_failsafe) == ("SFC", 0x40000022, True)
+    assert (both.name, both.block_type) == ("FB1_C", "FB")
+
+
+def test_listed_blocks_have_a_type_and_say_whether_they_are_failsafe(server: tuple[Server, dict[str, Any]]) -> None:
+    with Client() as client:
+        client.connect("127.0.0.1", **server[1])
+        blocks = {obj.name: (obj.block_type, obj.is_failsafe) for obj in client.program_objects()}
+    assert blocks["Recipe"] == ("DB", False)
+    assert blocks["Counter"] == ("FB", False)
+    assert blocks["Program_Alarm"] == ("SFB", False)
+    assert blocks["F_CTRL_1"] == ("SFB", True)
+    assert blocks["F_JL_CORR"] == ("SFC", True)
+    assert blocks["MC_Servo"] == ("OB", False)
+    assert blocks["PLCProgram"] == (None, False)
+
+
+def test_class_flags_that_are_unknown() -> None:
+    listed = ProgramObject(0x8A0E0001, Ids.DB_CLASS_RID, "DB1")
+    assert listed.is_failsafe is None and BlockProperties().is_failsafe is None
+    # as type_info_rid: not part of the deprecated dict interface, and no difference between two blocks
+    assert "class_flags" not in dict.fromkeys(listed)
+    assert listed == ProgramObject(0x8A0E0001, Ids.DB_CLASS_RID, "DB1", class_flags=0x40000020)
 
 
 async def test_async_code_blocks(server: tuple[Server, dict[str, Any]]) -> None:
@@ -520,8 +559,10 @@ def test_sync_errors(server: tuple[Server, dict[str, Any]]) -> None:
             client.block_properties(2, block_type="OB")
         with pytest.raises(ValueError, match="FC number 0 is not 1 to 65535"):
             client.block_properties(0, block_type="FC")
-        with pytest.raises(ValueError, match="Block type 'SFB' is not one of DB, FB, FC, OB"):
-            client.block_properties(1, block_type="SFB")
+        with pytest.raises(ValueError, match="Block type 'UDT' is not one of DB, FB, FC, OB, SFB, SFC"):
+            client.block_properties(1, block_type="UDT")
+        with pytest.raises(KeyError, match="No SFB named 'Counter'"):
+            client.block_properties("Counter", block_type="SFB")
 
 
 async def test_async_errors(server: tuple[Server, dict[str, Any]]) -> None:
