@@ -807,7 +807,7 @@ class S7CommPlusServer:
         """
         self._classic_handler = classic_handler
         self._data_blocks: dict[int, DataBlock] = {}
-        self._program_objects: dict[int, tuple[int, Optional[str], Optional[int]]] = {}
+        self._program_objects: dict[int, tuple[int, Optional[str], Optional[int], int]] = {}
         self._type_info_reply: Optional[bytes] = None  # set by register_symbolic_db()
         self._explore_documents: dict[int, list[tuple[int, bytes]]] = {}
         self._cpu_state = CPUState.RUN
@@ -1063,7 +1063,9 @@ class S7CommPlusServer:
         self._type_info_reply = type_info_reply
         return db
 
-    def register_program_object(self, rid: int, class_id: int, name: Optional[str] = None, number: Optional[int] = None) -> None:
+    def register_program_object(
+        self, rid: int, class_id: int, name: Optional[str] = None, number: Optional[int] = None, class_flags: int = 0
+    ) -> None:
         """Register a program object other than a data block, such as an FB, an OB or a UDT.
 
         EXPLORE replies list it after the data blocks, with its name as the only
@@ -1075,6 +1077,7 @@ class S7CommPlusServer:
             name: ObjectVariableTypeName; None sends the object without a name, as a PLC
                 does for some system objects.
             number: Block.BlockNumber, sent as a UInt as an S7-1500 sends it; None leaves it out.
+            class_flags: ClassFlags of the object, e.g. ``0x40000020`` for a failsafe block of an S7-1500F.
 
         Raises:
             ValueError: If the object is a data block; register those with :meth:`register_db`.
@@ -1085,7 +1088,7 @@ class S7CommPlusServer:
         """
         if class_id == Ids.DB_CLASS_RID:
             raise ValueError("Data blocks must be registered with register_db() instead")
-        self._program_objects[rid] = (class_id, name, number)
+        self._program_objects[rid] = (class_id, name, number, class_flags)
 
     def add_explore_document(self, rid: int, attribute: int, dictionary: int, xml: str) -> None:
         """Attach an XML document, compressed against a preset dictionary, to an object in the EXPLORE reply of the program.
@@ -2368,8 +2371,8 @@ class S7CommPlusServer:
 
     def _program_object(self, rid: int) -> bytes:
         """A registered program object, with its name and its documents as attributes."""
-        class_id, name, number = self._program_objects[rid]
-        obj = _start_of_object(rid, class_id)
+        class_id, name, number, class_flags = self._program_objects[rid]
+        obj = _start_of_object(rid, class_id, class_flags)
         if name is not None:
             obj += _name_attribute(name)
         if number is not None:
@@ -3296,9 +3299,10 @@ _CPU_CLASS = 2166
 _NETWORK_PARAMETERS_CLASS = 3589
 
 
-def _start_of_object(rid: int, class_id: int) -> bytes:
-    """StartOfObject with its RelationId (fixed UInt32), ClassId, and zero ClassFlags and AttributeId."""
-    return bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", rid) + encode_uint32_vlq(class_id) + bytes([0, 0])
+def _start_of_object(rid: int, class_id: int, class_flags: int = 0) -> bytes:
+    """StartOfObject with its RelationId (fixed UInt32), ClassId, ClassFlags and a zero AttributeId."""
+    header = bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", rid)
+    return header + encode_uint32_vlq(class_id) + encode_uint32_vlq(class_flags) + b"\x00"
 
 
 def _name_attribute(name: str) -> bytes:

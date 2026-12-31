@@ -1900,7 +1900,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
 
         Args:
             block: The block's name, or its number.
-            block_type: ``"DB"`` (the default), ``"FB"``, ``"FC"`` or ``"OB"``.
+            block_type: ``"DB"`` (the default), ``"FB"``, ``"FC"``, ``"OB"``, ``"SFB"`` or ``"SFC"``.
 
         Raises:
             NotImplementedError: On a V1 SessionKey session other than the S7-1500 profile
@@ -1908,7 +1908,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
             TypeError: If `block` is neither a name nor a number.
             ValueError: If `block_type` is not one of those, the number is not 1 to 65535, or the
                 reply is truncated or malformed.
-            KeyError: If no block of that type has that name, or no FB, FC or OB has that number.
+            KeyError: If no block of that type has that name, or none other than a DB has that number.
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a DB that does not exist.
         """
         connection = self._require_connected()

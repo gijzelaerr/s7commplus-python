@@ -28,11 +28,22 @@ attributes, its title and comment in a single language.
 
 Function blocks, functions and organization blocks answer with the same attributes, except
 7833: seen on a CPU 1512SP F-1 PN FW V1.8.4 (S7CommPlus V1 with SessionKey) and a CPU 1511-1 PN
-FW V2.9.9 (TLS) for FBs and FCs in SCL, STL and FBD and for a program-cycle OB (ClassId 2647, the
-only OB class seen; 2640 is taken as an OB too, unverified, and an OB of another class has no
-`BlockProperties.block_type`). Their RIDs are
-not ``area | number``: an FB numbered 700 sat in another area than FB 60, so the clients find
-them by name or number in the program first.
+FW V2.9.9 (TLS) for FBs and FCs in SCL, STL and FBD and for a program-cycle OB (ClassId 2647). A
+CPU 1512SP F-1 PN FW V4.1.6 (TLS) also has cyclic-interrupt OBs (2640), MC_Servo (4637) and
+MC_Interpolator (4639); an OB of another class has no `BlockProperties.block_type`. The clients find
+these blocks by name or number in the program first, because the type does not give the RID area.
+
+System function blocks and functions (SFB, SFC) have the ClassIds of FBs and FCs and are told apart
+by the area of their RID: 0x8A20 instead of 0x8A12 for an SFB and 0x8A21 instead of 0x8A13 for an SFC.
+Seen on that CPU 1512SP F-1 PN: Program_Alarm (0x8A2002BC, on two other CPUs as well) and seven blocks of
+the F-runtime such as F_CTRL_1 (0x8A207FFF) in the first area, and F_JL_CORR (0x8A218000) in the second.
+The IdentES document of each of the nine has an ``IsSystemLibraryElement`` element, whose
+``OriginalPartName`` says FB or FC for the F-runtime ones, and bit 0x2 of the ClassFlags is set, which it is
+for no block in the areas 0x8A12 and 0x8A13. The IdentES of an instance DB of an SFB calls it an ``FB``.
+
+Bit 0x40000000 of an object's ClassFlags marks a failsafe block. On that CPU all blocks of the safety
+program have it (F-FBs, F-DBs, the F-runtime's blocks and its OBs), and none of the others. A user saw the
+same with TIA Portal on S7-1500 F-CPUs of FW V1.8 and FW V4.1.
 
 How a data block is told apart, from the same two PLCs, every DB of a test program
 (32 global, 2 typed with a UDT, 3 instance DBs):
@@ -109,13 +120,27 @@ _BLOCK_TYPES: dict[int, str] = {
     Ids.FC_CLASS_RID: "FC",
     Ids.CYCLIC_OB_CLASS_RID: "OB",
     Ids.PROGRAM_CYCLE_OB_CLASS_RID: "OB",
+    Ids.MC_SERVO_OB_CLASS_RID: "OB",
+    Ids.MC_INTERPOLATOR_OB_CLASS_RID: "OB",
 }
+# The block type of an FB or FC by the RID area of the system blocks
+_SYSTEM_BLOCK_TYPES: dict[tuple[str, int], str] = {("FB", 0x8A20): "SFB", ("FC", 0x8A21): "SFC"}
 
-#: The ClassIds of each block type `S7CommPlusClient.block_properties` can find by name or number.
-BLOCK_TYPE_CLASSES: dict[str, frozenset[int]] = {
-    block_type: frozenset(class_id for class_id, name in _BLOCK_TYPES.items() if name == block_type)
-    for block_type in ("DB", "FB", "FC", "OB")
-}
+#: The block types `S7CommPlusClient.block_properties` can find by name or number.
+BLOCK_TYPES = ("DB", "FB", "FC", "OB", "SFB", "SFC")
+
+_FAILSAFE_CLASS_FLAG = 0x40000000
+
+
+def block_type_of(class_id: int, rid: int) -> Optional[str]:
+    """The type of a block, one of `BLOCK_TYPES`, from its ClassId and RID; None for a class not seen before."""
+    block_type = _BLOCK_TYPES.get(class_id)
+    return None if block_type is None else _SYSTEM_BLOCK_TYPES.get((block_type, rid >> 16), block_type)
+
+
+def failsafe_from_class_flags(class_flags: Optional[int]) -> Optional[bool]:
+    """Whether an object's ClassFlags mark a failsafe block; None when they are unknown."""
+    return None if class_flags is None else bool(class_flags & _FAILSAFE_CLASS_FLAG)
 
 
 class DataBlockKind(str, Enum):
@@ -219,14 +244,15 @@ class BlockProperties:
         family: Header "Family".
         user_defined_id: Header "User-defined ID" (``Name`` in the PLC's document).
         version: Header "Version", e.g. ``"0.1"``.
-        block_type: ``"DB"``, ``"FB"``, ``"FC"`` or ``"OB"``, from the block object's ClassId;
-            None for a class not seen before.
+        block_type: ``"DB"``, ``"FB"``, ``"FC"``, ``"OB"``, ``"SFB"`` or ``"SFC"``, from the block
+            object's ClassId and RID; None for a class not seen before.
         db_kind: For a data block, what kind it is (see `DataBlockKind`); None for other blocks.
         db_type_name: The FB an instance DB belongs to, or the UDT a DB is typed with, by name.
         db_type_number: The number of that FB or UDT.
         datablock_type: The ``type`` of the IdentES ``DatablockType`` element as the PLC sent it,
             e.g. ``"SharedDB"``, ``"IDBofFB"`` or ``"DBOfType"``; it names a kind `db_kind` does not know.
         type_info_rid: A data block's type info (attribute 7833), the RID a read of its LID 1 returns.
+        class_flags: The ClassFlags of the block's object, as the PLC sent them (see `is_failsafe`).
     """
 
     name: Optional[str] = None
@@ -254,6 +280,12 @@ class BlockProperties:
     db_type_number: Optional[int] = None
     datablock_type: Optional[str] = None
     type_info_rid: Optional[int] = None
+    class_flags: Optional[int] = field(default=None, compare=False)
+
+    @property
+    def is_failsafe(self) -> Optional[bool]:
+        """Whether this is a failsafe block, as `class_flags` marks it; None when they are unknown."""
+        return failsafe_from_class_flags(self.class_flags)
 
     @property
     def language_name(self) -> Optional[str]:
@@ -280,7 +312,7 @@ def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties
     Raises:
         ValueError: If the reply does not hold the object, or is cut short inside it.
     """
-    class_id, attributes = _object_attributes(response, relation_id)
+    class_id, class_flags, attributes = _object_attributes(response, relation_id)
     times = {
         attribute: _nanoseconds(response, attributes.get(attribute))
         for attribute in (
@@ -292,7 +324,7 @@ def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties
     }
     ident_es = _ident_es(response, attributes.get(Ids.BLOCK_IDENT_ES))
     header = _element_attributes(ident_es, "HeaderData")
-    block_type = _BLOCK_TYPES.get(class_id)
+    block_type = block_type_of(class_id, relation_id)
     number = _unsigned(response, attributes.get(Ids.BLOCK_BLOCK_NUMBER))
     type_info_rid = _rid(response, attributes.get(Ids.DB_TYPE_INFO_RID))
     db_kind: Optional[DataBlockKind] = None
@@ -332,6 +364,7 @@ def parse_block_properties(response: bytes, relation_id: int) -> BlockProperties
         db_type_number=db_type_number,
         datablock_type=datablock_type,
         type_info_rid=type_info_rid,
+        class_flags=class_flags,
     )
 
 
@@ -368,8 +401,10 @@ def _int(text: Optional[str]) -> Optional[int]:
         return None
 
 
-def _object_attributes(response: bytes, relation_id: int) -> tuple[int, _Attributes]:
-    """The ClassId of the object `relation_id`, and where each of its attributes starts, skipping the objects it contains.
+def _object_attributes(response: bytes, relation_id: int) -> tuple[int, int, _Attributes]:
+    """The ClassId and ClassFlags of the object `relation_id`, and where each of its attributes starts.
+
+    The objects it contains are skipped.
 
     Raises:
         ValueError: If the reply holds no such object or is cut short inside it.
@@ -387,15 +422,16 @@ def _object_attributes(response: bytes, relation_id: int) -> tuple[int, _Attribu
         offset = start + 5
         class_id, consumed = decode_uint32_vlq(response, offset)
         offset += consumed
-        for _ in range(2):  # ClassFlags, AttributeId
-            _, consumed = decode_uint32_vlq(response, offset)
-            offset += consumed
+        class_flags, consumed = decode_uint32_vlq(response, offset)
+        offset += consumed
+        _attribute_id, consumed = decode_uint32_vlq(response, offset)
+        offset += consumed
         while True:
             if offset >= len(response):
                 raise ValueError(f"EXPLORE reply ends inside object 0x{relation_id:08X}")
             tag = response[offset]
             if tag == ElementID.TERMINATING_OBJECT:
-                return class_id, attributes
+                return class_id, class_flags, attributes
             if tag == ElementID.ATTRIBUTE:
                 attribute, consumed = decode_uint32_vlq(response, offset + 1)
                 offset += 1 + consumed
@@ -410,7 +446,7 @@ def _object_attributes(response: bytes, relation_id: int) -> tuple[int, _Attribu
                         response[offset],
                         response[offset + 1],
                     )
-                    return class_id, attributes
+                    return class_id, class_flags, attributes
                 _, consumed = decode_pvalue_to_bytes(response, offset)
                 if offset + consumed > len(response):  # the codec returns a value cut short as it is
                     raise ValueError(f"EXPLORE reply ends inside attribute {attribute}")
@@ -428,7 +464,7 @@ def _object_attributes(response: bytes, relation_id: int) -> tuple[int, _Attribu
                     logger.warning(
                         "Block properties of 0x%08X are partial: an object inside it is unreadable: %s", relation_id, exc
                     )
-                    return class_id, attributes
+                    return class_id, class_flags, attributes
             else:
                 offset += 1  # an element this parser does not read
     except (struct.error, IndexError, RecursionError) as exc:
