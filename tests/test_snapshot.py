@@ -130,7 +130,7 @@ def _data(server: Server, number: int) -> bytes:
 def test_sync_client(server: tuple[Server, dict[str, Any]]) -> None:
     emulator, options = server
     with Client() as client:
-        client.connect("127.0.0.1", **options)
+        client.connect("127.0.0.1", session_role=1, **options)
         snapshot = client.take_snapshot(8)
         assert (snapshot.classic, snapshot.retain, snapshot.volatile) == (b"", RETAIN, VOLATILE)
         client.db_write(8, 0, bytes(18))
@@ -151,7 +151,7 @@ def test_async_client(server: tuple[Server, dict[str, Any]]) -> None:
 
     async def run() -> None:
         async with AsyncClient() as client:
-            await client.connect("127.0.0.1", **options)
+            await client.connect("127.0.0.1", session_role=1, **options)
             snapshot = await client.take_snapshot(8)
             assert (snapshot.classic, snapshot.retain, snapshot.volatile) == (b"", RETAIN, VOLATILE)
             await client.db_write(8, 0, bytes(18))
@@ -170,7 +170,7 @@ def plain() -> Generator[tuple[Server, Client], None, None]:
     db.name, db.retain_size = "Recipe", len(RETAIN)
     srv.start(port=0)
     client = Client()
-    client.connect("127.0.0.1", port=srv.port)
+    client.connect("127.0.0.1", port=srv.port, session_role=1)
     yield srv, client
     client.disconnect()
     srv.stop()
@@ -200,6 +200,27 @@ def test_a_block_is_found_by_name(plain: tuple[Server, Client]) -> None:
         client.reset_to_start_values(0)
     with pytest.raises(S7ReturnValueError):
         client.take_snapshot(9)
+
+
+@pytest.mark.parametrize("role", [None, 2])
+def test_a_load_without_the_engineering_role_writes_nothing(plain: tuple[Server, Client], role: int | None) -> None:
+    emulator = plain[0]
+    with Client() as client:
+        client.connect("127.0.0.1", port=emulator.port, session_role=role)
+        with pytest.raises(S7ReturnValueError, match="SERVICE_NOT_ALLOWED") as raised:
+            _functions(client, lambda: client.reset_to_start_values(8))
+        assert "session_role=1" in raised.value.__notes__[0]
+        assert FunctionCode.SET_VAR_SUBSTREAMED not in client.__dict__["sent"]
+
+    async def run() -> None:
+        async with AsyncClient() as client:
+            await client.connect("127.0.0.1", port=emulator.port, session_role=role)
+            with pytest.raises(S7ReturnValueError, match="SERVICE_NOT_ALLOWED") as raised:
+                await client.reset_to_start_values(8)
+            assert "session_role=1" in raised.value.__notes__[0]
+
+    asyncio.run(run())
+    assert _data(emulator, 8) == RETAIN + VOLATILE
 
 
 def test_a_load_is_bracketed_and_checked_before_it_writes(plain: tuple[Server, Client]) -> None:

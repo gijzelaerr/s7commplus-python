@@ -116,6 +116,12 @@ _LEGACY_LEGITIMATION_REFUSED = 0x2605990007CD0016
 # password (see _check_legitimation_response in _handshake.py).
 _NEW_LEGITIMATION_REFUSED = 0x80008318FFFFFF9C
 
+# ServerSession.Role (299) = UDInt 1, an engineering station, in a CreateObject request.
+_ENGINEERING_ROLE = bytes.fromhex("a3822b000401")
+# How a CPU 1511-1 PN FW V2.9.9 refuses to start loading data block values in a session without
+# that role: SERVICE_NOT_ALLOWED (-107), generic SERVICE_NOT_ALLOWED (20), on 2026-12-31.
+_LOAD_REFUSED = 0xA605940009A3FF95
+
 
 @dataclass
 class _SessionLegitimation:
@@ -908,6 +914,7 @@ class S7CommPlusServer:
         #: those of a CPU 1512SP F-1 PN FW V1.8.4. A variable that is removed is refused.
         self.cpu_variables: dict[tuple[int, int], int] = dict(_CPU_VARIABLES)
         self._next_session_id = 1
+        self._engineering_sessions: set[int] = set()  # those that asked for ServerSession.Role 1
         # Subscription containers and subscriptions, numbered apart from the sessions.
         self._next_object_id = _FIRST_OBJECT_ID
 
@@ -1968,8 +1975,10 @@ class S7CommPlusServer:
         if subscription is not None:
             return self._handle_create_subscription(seq_num, subscription, objects)
         response = self._handle_create_object(seq_num, request_data)
+        object_ids, _, _ = parse_create_object_session_id(response[10:])
+        if object_ids and _ENGINEERING_ROLE in request_data:
+            self._engineering_sessions.add(object_ids[0])
         if objects is not None:
-            object_ids, _, _ = parse_create_object_session_id(response[10:])
             if len(object_ids) > 1:
                 objects.containers.add(object_ids[1])
         return response
@@ -3081,6 +3090,8 @@ class S7CommPlusServer:
             if address in self.refused_reads or not self._apply_time_write(request_data, 4 + consumed + address_length):
                 return self._build_error_response(seq_num, session_id, FunctionCode.SET_VARIABLE)
         return_value = 0
+        if address == Ids.SESSION_COLLABORATION_TOKEN and session_id not in self._engineering_sessions:
+            return_value = _LOAD_REFUSED
         if self._password is not None and address in (LegitimationId.SERVER_SESSION_RESPONSE, LegitimationId.LEGITIMATE):
             return_value = self._check_legitimation(session_id, address, request_data, 4 + consumed + address_length)
         response = bytearray()

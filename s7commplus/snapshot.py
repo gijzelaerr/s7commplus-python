@@ -22,7 +22,10 @@ as actual values" takes them from the project and writes them as it writes a sna
 
 TIA brackets the writes with two writes of variable 1845 of its own session: False before the first and Null
 after the last. The meaning is unverified. It looks like a lock that keeps two engineering stations from
-changing the program at once, so the clients send both too.
+changing the program at once, so the clients send both too. A CPU 1511-1 PN FW V2.9.9 refuses the first one with
+SERVICE_NOT_ALLOWED (-107) in a session without a role and accepts it with role 1, which TIA has too; a CPU 1512SP
+F-1 PN FW V4.1.6 accepts it with role 1. A CPU 1211C FW V4.7 refuses it with and without role 1, also with TIA's
+connection type (2026-12-31).
 
 Source: a TIA Portal V21 capture of both functions with one block, with and without retentive values, on a CPU
 1512SP F-1 PN FW V1.8.4 (2026-12-30). A CPU 1211C FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW
@@ -36,8 +39,8 @@ from dataclasses import dataclass, field
 
 from ._handshake import _build_get_var_substreamed_payload, _build_set_variable_payload, _build_set_var_substreamed_payload
 from .codec import decode_pvalue_to_bytes, parse_or_raise_for_return_value
-from .error import S7ProtocolError
-from .protocol import DataType, Ids
+from .error import S7ProtocolError, S7ReturnValueError
+from .protocol import DataType, Ids, ServiceResult
 from .vlq import encode_uint32_vlq
 
 #: The parts of a data block's values, in the order TIA reads and writes them, with the `DataBlockSnapshot` field of each.
@@ -141,6 +144,23 @@ def part_write_payloads(snapshot: DataBlockSnapshot, max_request_bytes: int, ove
 def begin_load_payload(session_id: int) -> bytes:
     """The SetVariable payload TIA sends before it loads values."""
     return _build_set_variable_payload(session_id, Ids.SESSION_COLLABORATION_TOKEN, bytes([0x00, DataType.BOOL, 0x00]))
+
+
+def check_load_started(reply: bytes) -> None:
+    """Check the reply to `begin_load_payload`.
+
+    Raises:
+        S7ReturnValueError: If the PLC refused it; for SERVICE_NOT_ALLOWED with a note on the role the session needs.
+    """
+    try:
+        parse_or_raise_for_return_value(reply, "Start of loading data block values")
+    except S7ReturnValueError as error:
+        if error.error_code == ServiceResult.SERVICE_NOT_ALLOWED:
+            error.add_note(
+                "Nothing was written. Loading needs a connection made with connect(session_role=1); "
+                "a CPU 1211C FW V4.7 refuses it with that role too"
+            )
+        raise
 
 
 def end_load_payload(session_id: int) -> bytes:
