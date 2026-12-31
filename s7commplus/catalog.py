@@ -9,7 +9,7 @@ from typing import Any, Optional
 from . import values
 from .codec import PValueArray
 from .protocol import DataType
-from .typeinfo import Softdatatype, SymbolTree, VarInfo
+from .typeinfo import DeclaredAttributes, Softdatatype, SymbolTree, VarInfo
 
 
 # The scalar PValue type of each softdatatype (``SymbolicTag.datatype``). write_tags()
@@ -107,8 +107,14 @@ class ArrayDimension:
 
 
 @dataclass(frozen=True)
-class SymbolicTag:
-    """Resolved symbolic address and type metadata for one browsed tag."""
+class SymbolicTag(DeclaredAttributes):
+    """Resolved symbolic address and type metadata for one browsed tag.
+
+    ``retain``, ``accessible``, ``writable`` and ``visible`` are the settings of the tag in TIA Portal's
+    block editor. The client does not act on them. They come from ``attribute_flags`` and
+    ``bitoffsetinfo_flags``, as the PLC sent them for the block's own member that holds the tag, and are None
+    for a descriptor made from browse results without those flags.
+    """
 
     name: str
     access_area: int
@@ -122,6 +128,8 @@ class SymbolicTag:
     opt_bitoffset: int = 0
     nonopt_address: int = 0
     nonopt_bitoffset: int = 0
+    attribute_flags: Optional[int] = None
+    bitoffsetinfo_flags: Optional[int] = None
 
     @classmethod
     def from_browse(cls, item: dict[str, Any]) -> "SymbolicTag":
@@ -150,6 +158,8 @@ class SymbolicTag:
             opt_bitoffset=int(item.get("opt_bitoffset", 0)),
             nonopt_address=int(item.get("nonopt_address", 0)),
             nonopt_bitoffset=int(item.get("nonopt_bitoffset", 0)),
+            attribute_flags=item.get("attribute_flags"),
+            bitoffsetinfo_flags=item.get("bitoffsetinfo_flags"),
         )
 
     def decode_value(self, raw: bytes) -> Any:
@@ -214,6 +224,12 @@ def _browse_entry(info: VarInfo) -> dict[str, Any]:
         "symbol_crc": info.symbol_crc,
         "array_dimensions": info.array_dimensions,
         "string_length": info.string_length,
+        "retain": info.retain,
+        "accessible": info.accessible,
+        "writable": info.writable,
+        "visible": info.visible,
+        "attribute_flags": info.attribute_flags,
+        "bitoffsetinfo_flags": info.bitoffsetinfo_flags,
     }
 
 

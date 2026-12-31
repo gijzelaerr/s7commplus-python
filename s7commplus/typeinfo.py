@@ -462,6 +462,44 @@ def parse_offset_info(data: bytes, offset: int, offsetinfotype: int) -> tuple[Of
 # 4. VartypeListElement & PVartypeList
 # ---------------------------------------------------------------------------
 
+# The columns of TIA Portal's block editor in a member's flags.
+_RETAIN = 0x80  # BitoffsetinfoFlags
+_ACCESSIBLE = 0x0200  # AttributeFlags: "Accessible from HMI/OPC UA/Web API"
+_READ_ONLY = 0x0400  # AttributeFlags: "Writable from HMI/OPC UA/Web API" is off
+_VISIBLE = 0x0800  # AttributeFlags: "Visible in HMI engineering"
+
+
+class DeclaredAttributes:
+    """What TIA Portal's block editor says about a tag, read from the flags of its declaration.
+
+    A class that has the two flag fields gets the four properties. Each is None when the flags are unknown.
+    TIA greys out "Writable" and "Visible" for a tag that is not accessible, so both are False there.
+    """
+
+    attribute_flags: int | None
+    bitoffsetinfo_flags: int | None
+
+    @property
+    def retain(self) -> bool | None:
+        """Whether the value is kept through a power cycle ("Retain")."""
+        return None if self.bitoffsetinfo_flags is None else bool(self.bitoffsetinfo_flags & _RETAIN)
+
+    @property
+    def accessible(self) -> bool | None:
+        """Whether the tag is "Accessible from HMI/OPC UA/Web API"."""
+        return None if self.attribute_flags is None else bool(self.attribute_flags & _ACCESSIBLE)
+
+    @property
+    def writable(self) -> bool | None:
+        """Whether the tag is "Writable from HMI/OPC UA/Web API"."""
+        return None if self.attribute_flags is None else self.attribute_flags & (_ACCESSIBLE | _READ_ONLY) == _ACCESSIBLE
+
+    @property
+    def visible(self) -> bool | None:
+        """Whether the tag is "Visible in HMI engineering"."""
+        mask = _ACCESSIBLE | _VISIBLE
+        return None if self.attribute_flags is None else self.attribute_flags & mask == mask
+
 
 @dataclass
 class VartypeListElement:
@@ -765,8 +803,13 @@ class Node:
 
 
 @dataclass
-class VarInfo:
-    """A flattened, readable tag."""
+class VarInfo(DeclaredAttributes):
+    """A flattened, readable tag.
+
+    ``attribute_flags`` and ``bitoffsetinfo_flags`` are those of the block's own member that holds the
+    tag. A tag inside a struct, UDT, array, DTL or FB instance has the attributes set on that member, whatever
+    the flags in the reusable type say.
+    """
 
     name: str = ""
     access_sequence: str = ""
@@ -778,6 +821,8 @@ class VarInfo:
     symbol_crc: int = 0
     array_dimensions: tuple[tuple[int, int], ...] = ()
     string_length: int = 0
+    attribute_flags: int | None = None
+    bitoffsetinfo_flags: int | None = None
 
 
 def _tcom_size(obj: PObject | None) -> int:
@@ -1003,10 +1048,17 @@ class _Cursor(NamedTuple):
     opt_off: int
     nonopt_off: int
     array_dimensions: tuple[tuple[int, int], ...]
+    declaration: VartypeListElement | None  # the block's own member on the path
 
 
 def _enter(
-    node: Node, name: str, access_sequence: str, opt_off: int, nonopt_off: int, array_dimensions: tuple[tuple[int, int], ...]
+    node: Node,
+    name: str,
+    access_sequence: str,
+    opt_off: int,
+    nonopt_off: int,
+    array_dimensions: tuple[tuple[int, int], ...],
+    declaration: VartypeListElement | None = None,
 ) -> _Cursor:
     # Accumulate this node's name and access-id contribution.
     if node.node_type == NodeType.ROOT:
@@ -1023,7 +1075,7 @@ def _enter(
         access_sequence += f".{node.access_id:X}"
     if node.node_type in (NodeType.ARRAY, NodeType.STRUCT_ARRAY):
         array_dimensions += _array_dimensions(node.vte)
-    return _Cursor(node, name, access_sequence, opt_off, nonopt_off, array_dimensions)
+    return _Cursor(node, name, access_sequence, opt_off, nonopt_off, array_dimensions, declaration or node.vte)
 
 
 def _start(root: Node) -> _Cursor:
@@ -1046,7 +1098,7 @@ def _descend(cursor: _Cursor, child: Node) -> _Cursor:
     if child.node_type == NodeType.ARRAY:
         opt_off += child.array_adr_offset_opt
         nonopt_off += child.array_adr_offset_nonopt
-    return _enter(child, cursor.name, cursor.access_sequence, opt_off, nonopt_off, cursor.array_dimensions)
+    return _enter(child, cursor.name, cursor.access_sequence, opt_off, nonopt_off, cursor.array_dimensions, cursor.declaration)
 
 
 def _leaf_info(cursor: _Cursor) -> VarInfo | None:
@@ -1064,6 +1116,9 @@ def _leaf_info(cursor: _Cursor) -> VarInfo | None:
         array_dimensions=cursor.array_dimensions,
         string_length=vte.offset_info.unspecified1 if vte is not None else 0,
     )
+    if cursor.declaration is not None:
+        info.attribute_flags = cursor.declaration.attribute_flags
+        info.bitoffsetinfo_flags = cursor.declaration.bitoffsetinfo_flags
     if node.node_type == NodeType.ARRAY:
         # Basic-array element: offset already includes the element stride.
         info.opt_address = cursor.opt_off

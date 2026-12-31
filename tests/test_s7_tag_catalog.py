@@ -67,7 +67,12 @@ class TestSymbolCatalog:
         info = VarInfo("DB1.s", "8A0E0001.3", int(Softdatatype.STRING), 1, 2, 3, 4, 5, ((6, 7),), 8)
         entry = {"name": "DB1.s", "access_sequence": "8A0E0001.3", "data_type": "STRING", "string_length": 8}
         entry |= {"opt_address": 1, "opt_bitoffset": 2, "nonopt_address": 3, "nonopt_bitoffset": 4, "symbol_crc": 5}
+        entry |= dict.fromkeys(("retain", "accessible", "writable", "visible", "attribute_flags", "bitoffsetinfo_flags"))
         assert _browse_entry(info) == entry | {"array_dimensions": ((6, 7),)}
+
+    def test_descriptor_without_flags_does_not_know_its_attributes(self) -> None:
+        tag = SymbolicTag.from_browse(_browse_item())
+        assert (tag.retain, tag.accessible, tag.writable, tag.visible) == (None, None, None, None)
 
 
 def _int(lid: int) -> VartypeListElement:
@@ -76,6 +81,52 @@ def _int(lid: int) -> VartypeListElement:
 
 def _db(name: str, rid: int, access_id: int = 0x8A0E0001) -> Node:
     return Node(node_type=NodeType.ROOT, name=name, access_id=access_id, relation_id=rid)
+
+
+class TestDeclaredAttributes:
+    """The settings of TIA Portal's block editor, from a member's flags."""
+
+    @pytest.mark.parametrize(
+        ("attribute_flags", "bitoffsetinfo_flags", "expected"),
+        [
+            # retain, accessible, writable, visible
+            (0x8000, 0x00, (False, False, False, False)),
+            (0x8E00, 0x00, (False, True, False, True)),
+            (0x8200, 0x00, (False, True, True, False)),
+            (0x8A00, 0x80, (True, True, True, True)),
+            (0x8600, 0x7F, (False, True, False, False)),
+            # a tag that is not accessible is neither writable nor visible, whatever its bits say
+            (0x8800, 0x80, (True, False, False, False)),
+        ],
+    )
+    def test_flags(self, attribute_flags: int, bitoffsetinfo_flags: int, expected: tuple[bool, ...]) -> None:
+        item = _browse_item() | {"attribute_flags": attribute_flags, "bitoffsetinfo_flags": bitoffsetinfo_flags}
+        tag = SymbolicTag.from_browse(item)
+        assert (tag.retain, tag.accessible, tag.writable, tag.visible) == expected
+        assert (tag.attribute_flags, tag.bitoffsetinfo_flags) == (attribute_flags, bitoffsetinfo_flags)
+
+    def test_a_nested_tag_has_the_attributes_of_the_blocks_own_member(self) -> None:
+        """The flags of a reusable type do not override those of the member that has the type."""
+        struct = OffsetInfo(code=12, relation_id=2, has_relation=True)
+        array = OffsetInfo(code=13, relation_id=2, has_relation=True, is_1dim=True, array_element_count=2)
+        motor = VartypeListElement(1, 0, int(Softdatatype.STRUCT), 0xC600, 0x80, struct)
+        motors = VartypeListElement(2, 0, int(Softdatatype.STRUCT), 0xDA00, 0x00, array)
+        speed = VartypeListElement(1, 0, int(Softdatatype.INT), 0x1A00, 0x00, OffsetInfo(code=1))
+        objects = [
+            PObject(relation_id=1, vartype_list=[motor, motors], varname_list=["motor", "motors"]),
+            PObject(relation_id=2, vartype_list=[speed], varname_list=["speed"]),
+        ]
+        catalog = SymbolCatalog._from_tree(SymbolTree([_db("DB1", 1)], objects))
+
+        found = {tag.name: (tag.retain, tag.accessible, tag.writable, tag.visible) for tag in catalog}
+
+        assert found == {
+            "DB1.motor.speed": (True, True, False, False),
+            "DB1.motors[0].speed": (False, True, True, True),
+            "DB1.motors[1].speed": (False, True, True, True),
+        }
+        assert catalog.resolve("DB1.motor.speed").attribute_flags == 0xC600
+        assert catalog.resolve("DB1.motors[1].speed").retain is False
 
 
 class TestTreeCatalog:

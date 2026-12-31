@@ -1933,7 +1933,10 @@ class S7CommPlusAsyncClient(_ClientMethods):
         Returns a flat list of variable dicts with keys ``name``, ``access_sequence``
         (the dot-separated hex path whose first component is the access area and
         remaining components are LIDs for :meth:`read_symbolic`), ``data_type``,
-        and the optimized/non-optimized byte+bit offsets. Steps: enumerate DBs, resolve
+        the optimized/non-optimized byte+bit offsets, and ``retain``, ``accessible``,
+        ``writable`` and ``visible``: the settings TIA Portal's block editor shows for the
+        tag, or for the struct, UDT or array of the block that holds it, with the raw flags
+        they come from in ``attribute_flags`` and ``bitoffsetinfo_flags``. Steps: enumerate DBs, resolve
         each DB's type-info RID via a LID=1 read, explore the type info,
         then recombine into the symbol tree.
 
