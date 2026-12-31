@@ -358,7 +358,7 @@ _LEGITIMATION_REJECTED = frozenset(
 
 def _build_get_var_substreamed_payload(
     in_object_id: int,
-    address: int,
+    address: int | tuple[int, ...],
     key_qualifier: int = 0,
     sequence_field: int = 1,
     protocol_version: int = ProtocolVersion.V2,
@@ -366,15 +366,31 @@ def _build_get_var_substreamed_payload(
     """Build the request set used by ``GetVarSubStreamedRequest``.
 
     The IntegrityId is inserted by :meth:`send_request` immediately before
-    the final four-byte fill field.
+    the final four-byte fill field. An ``address`` of several ids goes on
+    below the variable, as TIA reads the values of a data block.
     """
     payload = struct.pack(">I", in_object_id)
-    payload += bytes([0x20, DataType.UDINT, 0x01])  # one-element address array
-    payload += encode_uint32_vlq(address)
+    payload += _address_array(address)
     payload += encode_object_qualifier(key_qualifier=key_qualifier, protocol_version=protocol_version)
     payload += struct.pack(">H", sequence_field)
     payload += struct.pack(">I", 0)  # fill
     return payload
+
+
+def _address_array(address: int | tuple[int, ...]) -> bytes:
+    """The address of a substreamed request: a UDInt array of its ids."""
+    ids = (address,) if isinstance(address, int) else address
+    return bytes([0x20, DataType.UDINT]) + encode_uint32_vlq(len(ids)) + b"".join(encode_uint32_vlq(item) for item in ids)
+
+
+def _build_set_var_substreamed_payload(in_object_id: int, address: int | tuple[int, ...], value: bytes) -> bytes:
+    """Build a SetVarSubStreamed request set around an already encoded PValue.
+
+    TIA Portal V21 writes the values of a data block this way: a zero key qualifier and a two-byte 1 before
+    the value (capture of a CPU 1512SP F-1 PN FW V1.8.4, 2026-12-30). The IntegrityId goes before the fill.
+    """
+    payload = struct.pack(">I", in_object_id) + _address_array(address) + encode_object_qualifier()
+    return payload + struct.pack(">H", 1) + value + struct.pack(">I", 0)
 
 
 def _response_pvalue_offset(payload: bytes, offset: int, supported: Callable[[int, int], bool]) -> int:

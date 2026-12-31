@@ -54,6 +54,7 @@ from .error import (
 from .object_model import attribute_name, describe_attribute
 from .server import CPUState, DataBlock
 from .server import S7CommPlusServer as Server
+from .snapshot import DataBlockSnapshot
 from .subscription import SubscriptionDiagnostics, SubscriptionItem, SubscriptionNotification, SubscriptionRestoreResult
 from .tag_browser import (
     DataBlock as ExploreDataBlock,
@@ -82,6 +83,7 @@ __all__ = [
     "DBWriteItem",
     "DataBlock",
     "DataBlockKind",
+    "DataBlockSnapshot",
     "DEVICE_NAMES",
     "ExploreDataBlock",
     "LanguageId",

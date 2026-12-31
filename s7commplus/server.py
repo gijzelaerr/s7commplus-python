@@ -580,6 +580,13 @@ class DataBlock:
         self.comments: dict[int, str] = {}
         #: The IdentES document sent as attribute 2449, or None to leave the attribute out.
         self.ident_es: Optional[str] = _DEFAULT_IDENT_ES
+        #: The start values `Client.reset_to_start_values` writes; None: a zero for every byte.
+        self.start_values: Optional[bytes] = None
+        #: Where :attr:`data` holds the values of a block with optimized access: the first ``retain_size`` bytes
+        #: are retentive and the rest are not. None: a block with standard access.
+        self.retain_size: Optional[int] = None
+        #: The number a PLC keeps for the layout of the block (see `s7commplus.snapshot`).
+        self.layout_stamp = 0x0F10_0000_0000_0000 | number
 
     def add_variable(self, name: str, type_name: str, byte_offset: int, bit_offset: int = 0) -> None:
         """Register a named variable in this data block.
@@ -671,6 +678,42 @@ class DataBlock:
     def _check_range(self, offset: int, size: int) -> None:
         if offset < 0 or size < 0 or offset + size > len(self.data):
             raise IndexError(f"DB{self.number}: bytes {offset}..{offset + size} are outside the block ({len(self.data)} bytes)")
+
+    def _part_range(self, part: int) -> range:
+        """The bytes of :attr:`data` in one part of the values (see `s7commplus.snapshot.PARTS`)."""
+        size = len(self.data)
+        if self.retain_size is None:
+            return range(size) if part == 3 else range(0)
+        return {4: range(self.retain_size), 5: range(self.retain_size, size)}.get(part, range(0))
+
+    def read_part(self, address: tuple[int, ...]) -> Optional[bytes]:
+        """The PValue at an address below the actual or start values, or None when there is none."""
+        type_info_rid = self.type_info_rid if self.type_info_rid is not None else self.generated_type_info_rid
+        match address:
+            case (Ids.DB_VALUE_ACTUAL, 1):
+                return bytes([0x00, DataType.RID]) + struct.pack(">I", type_info_rid or _TYPE_INFO_RID_BASE | self.number)
+            case (Ids.DB_VALUE_ACTUAL, 6):
+                return bytes([0x00, DataType.ULINT]) + encode_uint64_vlq(self.layout_stamp)
+            case (Ids.DB_VALUE_ACTUAL | Ids.DB_VALUE_INITIAL, (3 | 4 | 5) as part, 0xFFFFFFF9):
+                return bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(len(self._part_range(part)))
+            case (Ids.DB_VALUE_ACTUAL | Ids.DB_VALUE_INITIAL as values, (3 | 4 | 5) as part):
+                where = self._part_range(part)
+                start = self.start_values if self.start_values is not None else bytes(len(self.data))
+                with self.lock:
+                    data = bytes(self.data if values == Ids.DB_VALUE_ACTUAL else start)[where.start : where.stop]
+                return bytes([0x00, DataType.BLOB, 0x00]) + encode_uint32_vlq(len(data)) + data
+        return None
+
+    def write_part(self, address: tuple[int, ...], data: bytes) -> bool:
+        """Write one part of the actual values; False, without writing, when the address or the size is wrong."""
+        if self.read_only or len(address) != 2 or address[0] != Ids.DB_VALUE_ACTUAL or address[1] not in (3, 4, 5):
+            return False
+        where = self._part_range(address[1])
+        if len(data) != len(where):
+            return False
+        with self.lock:
+            self.data[where.start : where.stop] = data
+        return True
 
     def read_variable(self, name: str) -> tuple[int, bytes]:
         """Read a named variable.
@@ -2829,6 +2872,9 @@ class S7CommPlusServer:
         (ServerSessionRequest) during the post-auth legitimation, and
         to finalize legitimation via object 50 / address 7920.
         """
+        value = self._block_part_value(request_data)
+        if value is not None:
+            return self._get_var_substreamed_reply(seq_num, value)
         value = self._identification_value(request_data)
         if value is not None:
             return self._get_var_substreamed_reply(seq_num, value)
@@ -2858,6 +2904,17 @@ class S7CommPlusServer:
         if self._protocol_version < ProtocolVersion.V2:
             response += encode_uint32_vlq(0)
         return bytes(response)
+
+    def _block_part_value(self, request_data: bytes) -> Optional[bytes]:
+        """The reply value for a read of a data block's values, ``b""`` for a refused one, or None for any other read."""
+        try:
+            object_id, address, _ = _substreamed_address(request_data)
+        except ValueError:
+            return None
+        if object_id & 0xFFFF0000 != Ids.DB_ACCESS_AREA_BASE:
+            return None
+        db = self._data_blocks.get(object_id & 0xFFFF)
+        return (db.read_part(address) if db is not None else None) or b""
 
     def _identification_value(self, request_data: bytes) -> Optional[bytes]:
         """The reply value for an identification or clock read, or None for any other read.
@@ -2975,15 +3032,27 @@ class S7CommPlusServer:
         return bytes(response)
 
     def _handle_set_var_substreamed(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
-        """Handle SetVarSubStreamed — accept legitimation response blob.
+        """Handle SetVarSubStreamed: a part of a data block's values, or the legitimation response blob.
 
         The client writes the solved 248-byte blob to address 1846
         (Legitimate). The emulated server accepts any blob without
         cryptographic verification.
         """
+        return_value = 0
+        try:
+            object_id, address, offset = _substreamed_address(request_data)
+            if object_id & 0xFFFF0000 == Ids.DB_ACCESS_AREA_BASE:
+                db = self._data_blocks.get(object_id & 0xFFFF)
+                offset = _object_qualifier_key_offset(request_data, offset)
+                offset += decode_uint32_vlq(request_data, offset)[1] + 3  # the key qualifier, its terminator and a UInt16
+                data, end = _substreamed_blob(request_data, offset)
+                if len(request_data) < end + 4 or db is None or not db.write_part(address, data):
+                    return_value = _ACCESS_DENIED_RETURN_VALUE
+        except (ValueError, IndexError, struct.error):
+            return_value = _ACCESS_DENIED_RETURN_VALUE
         response = bytearray()
         response += self._build_response_header(FunctionCode.SET_VAR_SUBSTREAMED, seq_num)
-        response += encode_uint64_vlq(0)  # ReturnValue: success
+        response += encode_uint64_vlq(return_value)
         response += struct.pack(">I", 0)
         return bytes(response)
 
@@ -3213,22 +3282,55 @@ def _object_qualifier_key_offset(request_data: bytes, offset: int) -> int:
     return offset + consumed + 2
 
 
+def _substreamed_address(request_data: bytes) -> tuple[int, tuple[int, ...], int]:
+    """The object id and address of a substreamed request, and the offset behind them.
+
+    Raises:
+        ValueError: If the request does not start with an object id and a UDInt array.
+    """
+    if len(request_data) < 6 or request_data[4:6] != bytes([0x20, DataType.UDINT]):
+        raise ValueError("not a substreamed request")
+    count, consumed = decode_uint32_vlq(request_data, 6)
+    offset = 6 + consumed
+    address = []
+    for _ in range(count):
+        item, consumed = decode_uint32_vlq(request_data, offset)
+        address.append(item)
+        offset += consumed
+    return struct.unpack_from(">I", request_data, 0)[0], tuple(address), offset
+
+
+def _substreamed_blob(request_data: bytes, offset: int) -> tuple[bytes, int]:
+    """The BLOB PValue at ``offset`` of a substreamed write, and the offset behind it.
+
+    Raises:
+        ValueError: If there is no BLOB, or it is cut short.
+    """
+    if request_data[offset : offset + 3] != bytes([0x00, DataType.BLOB, 0x00]):
+        raise ValueError("not a BLOB")
+    length, consumed = decode_uint32_vlq(request_data, offset + 3)
+    start = offset + 3 + consumed
+    if start + length > len(request_data):
+        raise ValueError("the BLOB is cut short")
+    return request_data[start : start + length], start + length
+
+
 def _legitimation_integrity_id(request_data: bytes) -> Optional[int]:
-    """The IntegrityId of the legitimation write (SetVarSubStreamed of a BLOB to address 1846).
+    """The IntegrityId of a SetVarSubStreamed of a BLOB: the legitimation write to address 1846, or data block values.
 
     Its layout (`_build_v1_legitimation_payload`, s7commplus-lean `legitimatePayload`): the
     object id, ``20 04 01``, the address, an ObjectQualifier, the BLOB, the id and four fill
     bytes. The BLOB's last byte may have its high bit set, so the id is read forwards from
-    the BLOB's end. Both clients send a fixed-width key qualifier; a VLQ one is accepted too.
+    the BLOB's end. Both clients send a fixed-width key qualifier; a VLQ one is accepted too, also with the
+    UInt16 behind it that a write of data block values has (`_build_set_var_substreamed_payload`).
     """
     try:
-        _, consumed = decode_uint32_vlq(request_data, 7)
-        key = _object_qualifier_key_offset(request_data, 7 + consumed)
-        candidates = [key + 4, key + decode_uint32_vlq(request_data, key)[1] + 1]
-        for offset in candidates:
+        _object_id, _address, offset = _substreamed_address(request_data)
+        key = _object_qualifier_key_offset(request_data, offset)
+        after_vlq = key + decode_uint32_vlq(request_data, key)[1] + 1
+        for offset in (key + 4, after_vlq, after_vlq + 2):
             if request_data[offset : offset + 3] == bytes([0x00, DataType.BLOB, 0x00]):
-                length, consumed = decode_uint32_vlq(request_data, offset + 3)
-                start = offset + 3 + consumed + length
+                _blob, start = _substreamed_blob(request_data, offset)
                 value, consumed = decode_uint32_vlq(request_data, start)
                 return value if start + consumed + 4 == len(request_data) else None
     except (ValueError, IndexError, struct.error):

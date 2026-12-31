@@ -37,6 +37,7 @@ from .identification import (
     identification_reads,
 )
 from .error import (
+    S7Error,
     S7ConnectionError,
     S7NotConnectedError,
     S7ProtocolError,
@@ -120,6 +121,20 @@ from .protocol import (
     block_language_name,
     check_session_role,
     remote_tsap_for_connection_type,
+)
+from .snapshot import (
+    PARTS,
+    DataBlockSnapshot,
+    begin_load_payload,
+    check_layout,
+    end_load_payload,
+    layout_from_replies,
+    layout_payloads,
+    part_from_reply,
+    part_payload,
+    part_size_from_reply,
+    part_size_payload,
+    part_write_payloads,
 )
 from .subscription import (
     SubscriptionDiagnostics,
@@ -2140,6 +2155,135 @@ class S7CommPlusClient(_ClientMethods):
         connection = self._require_connected()
         response = connection.send_request(FunctionCode.SET_VARIABLE, payload, integrity_tail=4)
         parse_or_raise_for_return_value(response, "Write of the PLC time")
+
+    @_retry_on_dropped_connection
+    def take_snapshot(self, block: str | int) -> DataBlockSnapshot:
+        """Read all values of a data block at once, to put them back later with `load_snapshot`.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.snapshot` for the PLCs seen.
+
+        These are the values TIA Portal's "Snapshot of the actual values" reads. Only reads: the PLC keeps no
+        copy, and TIA's snapshot column does not show it. Sends five requests, so the values of a program
+        that is running can come from different cycles.
+
+        Example::
+
+            snapshot = client.take_snapshot("Recipe")
+            ...
+            client.load_snapshot(snapshot)
+
+        Args:
+            block: The data block's name or number. A name is looked up with `list_datablocks` first.
+
+        Raises:
+            KeyError: If no data block has that name.
+            TypeError: If `block` is neither a name nor a number.
+            ValueError: If the number is not 1 to 65535.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses a read, e.g. for lack of access or a block that does not exist.
+            S7ProtocolError: If a reply is malformed.
+        """
+        return self._read_block_values(self._datablock_number(block), Ids.DB_VALUE_ACTUAL)
+
+    def load_snapshot(self, snapshot: DataBlockSnapshot) -> None:
+        """Write all values of a snapshot back to its data block, as TIA Portal's "Load snapshots as actual values" does.
+
+        .. warning:: This method is **experimental** and has only been tested with the emulator. It overwrites
+           every value of the block, also while the program runs, and also those tags TIA shows as not
+           writable. Use it only on a controller where that is safe.
+
+        The block must still have the layout it had when the snapshot was taken; that is checked first.
+        Its values go out in up to three requests, so the program can see new and old values together for
+        a moment, and an error can leave a part of the values written: a note on the error then says which.
+        A write is never retried.
+
+        Args:
+            snapshot: What `take_snapshot` returned.
+
+        Raises:
+            ValueError: If the block's layout changed, or a part of the snapshot is too large for one request
+                (see :attr:`max_request_bytes`). Nothing is written.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses a request, e.g. for lack of access.
+            S7ProtocolError: If a reply is malformed.
+        """
+        connection = self._require_connected()
+        payloads = part_write_payloads(snapshot, self.max_request_bytes, self._frame_overhead())
+        response = connection.send_request(FunctionCode.SET_VARIABLE, begin_load_payload(connection.session_id), integrity_tail=4)
+        parse_or_raise_for_return_value(response, "Start of loading data block values")
+        attempted: list[str] = []
+        try:
+            layout = self._read_block_layout(snapshot.number)
+            sizes = {}
+            for part in PARTS:
+                payload = part_size_payload(snapshot.number, part)
+                reply = connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, payload, integrity_tail=4)
+                sizes[part] = part_size_from_reply(reply, snapshot.number, part)
+            check_layout(snapshot, layout, sizes)
+            for part, name in PARTS.items():
+                attempted.append(name)
+                response = connection.send_request(FunctionCode.SET_VAR_SUBSTREAMED, payloads[part], integrity_tail=4)
+                parse_or_raise_for_return_value(response, f"Write of the {name} values of DB{snapshot.number}")
+        except Exception as error:
+            if attempted:
+                error.add_note(f"The {' and '.join(attempted)} values of DB{snapshot.number} may have been written")
+            try:
+                payload = end_load_payload(connection.session_id)
+                connection.send_request(FunctionCode.SET_VARIABLE, payload, integrity_tail=4)
+            except S7Error as ending:
+                logger.debug("Could not end loading data block values: %s", ending)
+            raise
+        response = connection.send_request(FunctionCode.SET_VARIABLE, end_load_payload(connection.session_id), integrity_tail=4)
+        parse_or_raise_for_return_value(response, "End of loading data block values; the values were written")
+
+    def reset_to_start_values(self, block: str | int) -> None:
+        """Set all values of a data block to their start values, as TIA Portal's "Load start values as actual values" does.
+
+        .. warning:: This method is **experimental** and has only been tested with the emulator. It overwrites
+           every value of the block, the retentive ones too, also while the program runs. Use it only on a
+           controller where that is safe.
+
+        The start values are those in the PLC, which are the project's as of the last download of the block.
+        They are written as `load_snapshot` writes a snapshot, with the same checks and errors.
+
+        Args:
+            block: The data block's name or number. A name is looked up with `list_datablocks` first.
+
+        Raises:
+            KeyError: If no data block has that name.
+            TypeError: If `block` is neither a name nor a number.
+            ValueError: If the number is not 1 to 65535, or as `load_snapshot`.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses a request, e.g. for lack of access or a block that does not exist.
+            S7ProtocolError: If a reply is malformed.
+        """
+        self.load_snapshot(self._read_block_values(self._datablock_number(block), Ids.DB_VALUE_INITIAL))
+
+    def _datablock_number(self, block: str | int) -> int:
+        """The number of a data block given by name or number."""
+        self._require_connected()
+        _check_block(block, "DB")
+        return _block_rid(block, "DB", self.list_datablocks() if isinstance(block, str) else ()) & 0xFFFF
+
+    def _read_block_layout(self, number: int) -> tuple[int, int]:
+        """What tells that a data block still has the same layout: its type info RID and layout stamp."""
+        connection = self._require_connected()
+        type_info, stamp = layout_payloads(number)
+        type_info_reply = connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, type_info, integrity_tail=4)
+        stamp_reply = connection.send_request(FunctionCode.GET_VAR_SUBSTREAMED, stamp, integrity_tail=4)
+        return layout_from_replies(type_info_reply, stamp_reply, number)
+
+    def _read_block_values(self, number: int, values: int) -> DataBlockSnapshot:
+        """All actual or start values of a data block."""
+        connection = self._require_connected()
+        type_info_rid, layout_stamp = self._read_block_layout(number)
+        parts = {}
+        for part, name in PARTS.items():
+            reply = connection.send_request(
+                FunctionCode.GET_VAR_SUBSTREAMED, part_payload(number, values, part), integrity_tail=4
+            )
+            parts[name] = part_from_reply(reply, number, part)
+        return DataBlockSnapshot(number, type_info_rid, layout_stamp, **parts)
 
     def request_operating_state(self, state: int) -> OperatingStateChange:
         """Send an operating-state (RUN/STOP) request and return the raw exchange.
