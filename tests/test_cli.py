@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 
 from s7commplus.catalog import SymbolCatalog, SymbolicTag, TagResult
+from s7commplus.cpu_usage import CycleTime, MemoryArea, MemoryUsage
+from s7commplus.error import S7ReturnValueError
 from s7commplus.cli import COMMANDS, browse, build_parser, clock, db_read, db_write, info, main, read, state, write
 from s7commplus.devices import parse_device_string
 from s7commplus.identification import PlcIdentification
@@ -100,6 +102,12 @@ class _FakeClient:
             additional_information="",
             module_name="PLC_1",
         )
+
+    def get_cycle_time(self) -> CycleTime:
+        return CycleTime(current=1.924, longest=6.545)
+
+    def get_memory_usage(self) -> MemoryUsage:
+        return MemoryUsage(work=MemoryArea(102400, 16923))
 
     def get_plc_time(self) -> datetime.datetime:
         return self.plc_time
@@ -875,6 +883,8 @@ def test_cli_info(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) 
     assert _info_line("Installation date", "2026-11-26 12:31") in out
     assert _info_line("Additional information", "") in out
     assert _info_line("CPU state", "RUN") in out
+    assert _info_line("Cycle time", "current 1.924 ms, longest 6.545 ms") in out
+    assert _info_line("Memory in use", "work 16923 of 102400 bytes") in out
     assert _info_line("SessionKey", "00:181B7B0847D11694") in out
     assert _info_line("Protection level", "FULL_ACCESS (1)") in out
     assert _info_line("TLS", "no") in out
@@ -888,6 +898,19 @@ def test_cli_info_falls_back_to_the_device_string(fake_client: _FakeClient, caps
     assert data["serial_number"] is None and data["module_name"] is None
 
 
+def test_cli_info_of_a_plc_that_refuses_the_cycle_time_and_memory(
+    fake_client: _FakeClient, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse() -> None:
+        raise S7ReturnValueError("Read", 0xAFF483000269FF9C, b"")
+
+    monkeypatch.setattr(fake_client, "get_cycle_time", refuse)
+    monkeypatch.setattr(fake_client, "get_memory_usage", refuse)
+    assert main(["info", "--host", "plc"]) == 0
+    out = capsys.readouterr().out
+    assert "Cycle time" not in out and "Memory in use" not in out
+
+
 def test_cli_info_json(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["info", "--host", "plc", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
@@ -896,6 +919,8 @@ def test_cli_info_json(fake_client: _FakeClient, capsys: pytest.CaptureFixture[s
     assert data["serial_number"] == "S C-ABC123456789"
     assert data["plant_designation"] == "Line 1" and data["location"] == "Hall 2"
     assert data["family"] == "s7-1500-sp"
+    assert data["cycle_time_ms"]["current"] == 1.924
+    assert data["memory_bytes"]["work"] == {"total": 102400, "used": 16923} and data["memory_bytes"]["code"] is None
     assert data["tls_certificate_sha256"] == "ab" * 32
     assert data["oms_session_version"] == 192 and data["project_oms_version"] == 2
 

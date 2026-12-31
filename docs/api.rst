@@ -23,6 +23,13 @@ Clients
 .. autoclass:: s7commplus.OperatingStateChange
    :members:
 
+.. autoclass:: s7commplus.CycleTime
+
+.. autoclass:: s7commplus.MemoryUsage
+
+.. autoclass:: s7commplus.MemoryArea
+   :members: free
+
 Symbolic tags
 -------------
 

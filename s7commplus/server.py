@@ -88,7 +88,15 @@ from .identification import (
     encode_wstring_pvalue,
 )
 from .typeinfo import CLASS_OMS_TYPE_INFO_CONTAINER, PROCESS_AREAS, extract_type_info_objects, parse_object
-from .vlq import decode_int32_vlq, decode_uint32_vlq, decode_uint64_vlq, encode_int32_vlq, encode_uint32_vlq, encode_uint64_vlq
+from .vlq import (
+    decode_int32_vlq,
+    decode_uint32_vlq,
+    decode_uint64_vlq,
+    encode_int32_vlq,
+    encode_int64_vlq,
+    encode_uint32_vlq,
+    encode_uint64_vlq,
+)
 from .zlib_dicts import ZLIB_DICT_IDENTITIES
 
 logger = logging.getLogger(__name__)
@@ -759,6 +767,30 @@ def _pump(source: socket.socket, sink: socket.socket) -> None:
                 pass
 
 
+# The CPU objects whose variables a GetMultiVariables can read, and what they return by default: the values of a
+# TIA Portal V21 capture of a CPU 1512SP F-1 PN FW V1.8.4 (2026-12-30).
+_CPU_OBJECTS = (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.NATIVE_THE_CARD_READER_WRITER_RID, Ids.NATIVE_THE_CPU_EXEC_UNIT_RID)
+_CPU_VARIABLES: dict[tuple[int, int], int] = {
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_LOAD_MEMORY_SIZE): 12_593_152,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_LOAD_MEMORY_USED): 451_247,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_RETAIN_MEMORY_SIZE): 90_784,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_RETAIN_MEMORY_USED): 1_820,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_WORK_MEMORY_SIZE): 1_355_776,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_WORK_MEMORY_USED): 49_535,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_CODE_MEMORY_SIZE): 307_200,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_CODE_MEMORY_USED): 10_287,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_DATA_MEMORY_SIZE): 1_048_576,
+    (Ids.NATIVE_THE_CPU_COMMON_RID, Ids.CPU_COMMON_DATA_MEMORY_USED): 39_248,
+    (Ids.NATIVE_THE_CARD_READER_WRITER_RID, Ids.CARD_READER_WRITER_CARD_SIZE): 12_593_152,
+    (Ids.NATIVE_THE_CARD_READER_WRITER_RID, Ids.CARD_READER_WRITER_CARD_USED): 1_661_440,
+    (Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, Ids.CPU_EXEC_UNIT_CYCLE_MONITORING_TIME): 150_000_000,
+    (Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, Ids.CPU_EXEC_UNIT_MINIMUM_CYCLE_TIME): 1_000_000,
+    (Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, Ids.CPU_EXEC_UNIT_LONGEST_CYCLE_TIME): 6_255_244,
+    (Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, Ids.CPU_EXEC_UNIT_SHORTEST_CYCLE_TIME): 1_737_031,
+    (Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, Ids.CPU_EXEC_UNIT_CURRENT_CYCLE_TIME): 2_434_351,
+}
+
+
 class S7CommPlusServer:
     """S7CommPlus PLC emulator for testing.
 
@@ -829,6 +861,9 @@ class S7CommPlusServer:
         self.refused_reads: set[int] = set()
         #: The clock (``Ids.CPU_COMMON_TIME``) in nanoseconds since 1970 UTC; a SetVariable changes it.
         self.plc_time_ns: int = 1_796_000_000 * 1_000_000_000
+        #: The memory sizes and cycle times (ns) that reads of the CPU objects return, by (object, variable):
+        #: those of a CPU 1512SP F-1 PN FW V1.8.4. A variable that is removed is refused.
+        self.cpu_variables: dict[tuple[int, int], int] = dict(_CPU_VARIABLES)
         self._next_session_id = 1
         # Subscription containers and subscriptions, numbered apart from the sessions.
         self._next_object_id = _FIRST_OBJECT_ID
@@ -2480,6 +2515,13 @@ class S7CommPlusServer:
         response = bytearray()
         response += self._build_response_header(FunctionCode.GET_MULTI_VARIABLES, seq_num)
 
+        object_id = struct.unpack_from(">I", request_data, 0)[0] if len(request_data) >= 4 else 0
+        if object_id in _CPU_OBJECTS:
+            response += self._cpu_variables_reply(object_id, request_data)
+            if self._protocol_version < ProtocolVersion.V2:
+                response += encode_uint32_vlq(0)
+            return bytes(response)
+
         # Parse request payload
         addresses, _ = _server_parse_item_addresses(request_data)
 
@@ -2513,6 +2555,27 @@ class S7CommPlusServer:
             response += encode_uint32_vlq(0)
 
         return bytes(response)
+
+    def _cpu_variables_reply(self, object_id: int, request_data: bytes) -> bytes:
+        """The answer to a GetMultiVariables of variables of one CPU object, from :attr:`cpu_variables`."""
+        count, offset = decode_uint32_vlq(request_data, 4)
+        offset += 4
+        _field_count, consumed = decode_uint32_vlq(request_data, offset)
+        offset += consumed
+        values = errors = b""
+        for item in range(1, count + 1):
+            variable, consumed = decode_uint32_vlq(request_data, offset)
+            offset += consumed
+            if (object_id, variable) not in self.cpu_variables:
+                errors += encode_uint32_vlq(item) + encode_uint64_vlq(_ITEM_ERROR)
+                continue
+            number = self.cpu_variables[object_id, variable]
+            if object_id == Ids.NATIVE_THE_CPU_EXEC_UNIT_RID:
+                value = bytes([0x00, DataType.TIMESPAN]) + encode_int64_vlq(number)
+            else:
+                value = bytes([0x00, DataType.UDINT]) + encode_uint32_vlq(number)
+            values += encode_uint32_vlq(item) + value
+        return encode_uint64_vlq(0) + values + b"\x00" + errors + b"\x00"
 
     def _handle_set_multi_variables(self, seq_num: int, session_id: int, request_data: bytes) -> bytes:
         """Handle SetMultiVariables -- write variables or accept session setup.

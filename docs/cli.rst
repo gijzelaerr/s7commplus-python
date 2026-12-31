@@ -130,7 +130,8 @@ PLC information
 ``info`` prints the module and its name in the TIA project, the article number,
 the full firmware version (``V4.5.2``), the hardware revision, the serial number,
 the plant designation, location, installation date and additional information
-set in the hardware configuration, the CPU state, the protocol version, TLS and
+set in the hardware configuration, the CPU state, the cycle time, the memory in
+use, the protocol version, TLS and
 the certificate fingerprint, the SessionKey in use, the protection level and the
 OMS versions. The identification comes from ``Client.read_identification()``;
 a field the PLC refuses to a session without a password is left out (``null``

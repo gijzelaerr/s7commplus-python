@@ -476,6 +476,30 @@ without TLS) and a CPU 1512SP F-1 PN FW V3.0.3 (TLS), and on a CPU 1211C FW V4.5
 The sync client set the clock on all four; the CPU 1211C and the V3.0.3 CPU refuse
 it before a login.
 
+Cycle time and memory usage
+---------------------------
+
+``get_cycle_time`` returns a :class:`~s7commplus.CycleTime` with the current, shortest
+and longest cycle time in milliseconds, and the configured minimum cycle time and cycle
+monitoring time. ``get_memory_usage`` returns a :class:`~s7commplus.MemoryUsage` with the
+size of the load, work and retain memory and how much of it is in use, in bytes. An
+S7-1500 also reports its work memory for code and for data apart; on an S7-1200 ``code``
+and ``data`` are ``None``:
+
+.. code-block:: python
+
+    cycle = client.get_cycle_time()
+    print(f"{cycle.current} ms, at most {cycle.longest} ms")
+
+    usage = client.get_memory_usage()
+    if usage.work is not None:
+        print(usage.work.used, usage.work.free, usage.work.total)
+
+TIA Portal follows these values with a subscription; the values follow its "Cycle time"
+and "Memory" pages for a CPU 1512SP F-1 PN FW V1.8.4 and a CPU 1215C FW V4.0. A CPU 1211C
+FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6, all with TLS, answer
+the same reads.
+
 Station name and network parameters
 -----------------------------------
 
