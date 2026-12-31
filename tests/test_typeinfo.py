@@ -1286,6 +1286,8 @@ class TestSymbolTree:
             nonopt_address=40,
             symbol_crc=0x1234,
             array_dimensions=((1, 10),),
+            attribute_flags=0,
+            bitoffsetinfo_flags=0,
         )
 
     def test_multi_dim_element_is_named_slowest_axis_first(self) -> None:

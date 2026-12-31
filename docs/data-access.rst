@@ -106,6 +106,18 @@ datatype, offsets, and ``access_sequence``:
            variable["access_sequence"],
        )
 
+Each entry also has the settings TIA Portal's block editor shows for the tag, as
+``True`` or ``False``: ``retain``, ``accessible`` and ``writable`` (from HMI, OPC UA and
+the Web API) and ``visible`` (in HMI engineering). A :class:`~s7commplus.SymbolicTag`
+from ``resolve_tag`` has them as attributes. A tag inside a struct, UDT, array or DTL has the
+settings of the block's own member that holds it. ``attribute_flags`` and
+``bitoffsetinfo_flags`` are the raw flags of that member. The settings only inform:
+the client reads and writes a tag whatever they say.
+
+.. code-block:: python
+
+   retained = [variable["name"] for variable in variables if variable["retain"]]
+
 In a large program, name the data blocks that you need, by name or number:
 
 .. code-block:: python
