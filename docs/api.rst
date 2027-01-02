@@ -30,6 +30,15 @@ Clients
 .. autoclass:: s7commplus.MemoryArea
    :members: free
 
+.. autoclass:: s7commplus.CommunicationLimits
+
+.. autoclass:: s7commplus.ProgramStructure
+   :members: folders, in_folder
+
+.. autoclass:: s7commplus.StructureBlock
+
+.. autoclass:: s7commplus.StructureTagTable
+
 .. autoclass:: s7commplus.DataBlockSnapshot
 
 Symbolic tags
@@ -104,6 +113,15 @@ Subscriptions and alarms
 
 .. autoclass:: s7commplus.AlarmText
    :members:
+
+.. autoclass:: s7commplus.AlarmHmiInfo
+
+.. autoclass:: s7commplus.AlarmClass
+
+.. autoclass:: s7commplus.TextLists
+   :members: find
+
+.. autoclass:: s7commplus.TextList
 
 .. autoclass:: s7commplus.LanguageId
    :members:

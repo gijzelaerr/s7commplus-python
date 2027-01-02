@@ -492,6 +492,28 @@ class Ids(IntEnum):
     ALARM_DAI_MESSAGE_TYPE = 4079
     ALARM_DAI_HMI_INFO = 7813
     ALARM_DAI_SEQUENCE_COUNTER = 7917
+    # Text libraries and alarm descriptions; text_library.py and alarm.py give their sources.
+    NATIVE_THE_TEXT_CONTAINER_RID = 114
+    TEXT_CONTAINER_LANGUAGES = 2717
+    TEXT_CONTAINER_CLASS_RID = 4672
+    TEXT_LIBRARY_CLASS_RID = 606
+    TEXT_LIBRARY_OFFSET_AREA = 608
+    TEXT_LIBRARY_STRING_AREA = 609
+    ALARM_TEXTS_BASE_RID = 0x8A360000  # plus the LCID
+    TEXT_LISTS_BASE_RID = 0x8A370000  # plus the LCID, or 0 for the texts of no language
+    LANGUAGE_TEXTS_BASE_RID = 0x8A380000  # plus the LCID
+    SYSTEM_DIAGNOSTICS_RID = 0x8A7E0000
+    SYSTEM_DIAGNOSTICS_TEXT_LIST_NAMES = 3613
+    SYSTEM_DIAGNOSTICS_CLASS_RID = 2686
+    BLOCK_ALARM_DESCRIPTION = 7853
+
+    # What a session may ask of the CPU (cpu_limits.py) and the program's folders (program_structure.py)
+    OBJECT_ROOT_RID = 201
+    SYSTEM_LIMITS = 1037
+    FREE_ITEMS = 1081
+    ES_INFO_RID = 0x8A11FFFF
+    ES_INFO_CLASS_RID = 4273
+    CONSTANTS_GLOBAL_SYMBOLICS = 4275
 
     # Session's effective protection level, readable via GetVarSubStreamed
     EFFECTIVE_PROTECTION_LEVEL = 1842

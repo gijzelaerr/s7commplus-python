@@ -15,7 +15,7 @@ Usage::
 
 from .async_client import AsyncSubscriptionQueue
 from .async_client import S7CommPlusAsyncClient as AsyncClient
-from .alarm import Alarm, AlarmNotification, AlarmText, LanguageId
+from .alarm import Alarm, AlarmClass, AlarmHmiInfo, AlarmNotification, AlarmText, LanguageId
 from .blob_decompressor import (
     PresetStream,
     decompress_blob,
@@ -25,6 +25,7 @@ from .blob_decompressor import (
     iter_preset_streams,
 )
 from .block_properties import BlockProperties, DataBlockKind
+from .cpu_limits import CommunicationLimits
 from .cpu_usage import CycleTime, MemoryArea, MemoryUsage
 from .network import NetworkParameters
 from .block_interface import BlockInterface, BlockInterfaceError, Member, block_interface_from_explore, resolve_id_path
@@ -52,9 +53,11 @@ from .error import (
     S7WriteError,
 )
 from .object_model import attribute_name, describe_attribute
+from .program_structure import ProgramStructure, StructureBlock, StructureTagTable
 from .server import CPUState, DataBlock
 from .server import S7CommPlusServer as Server
 from .snapshot import DataBlockSnapshot
+from .text_library import TextList, TextLists
 from .subscription import SubscriptionDiagnostics, SubscriptionItem, SubscriptionNotification, SubscriptionRestoreResult
 from .tag_browser import (
     DataBlock as ExploreDataBlock,
@@ -136,4 +139,12 @@ __all__ = [
     "iter_preset_streams",
     "resolve_id_path",
     "tags_from_explore",
+    "AlarmClass",
+    "AlarmHmiInfo",
+    "CommunicationLimits",
+    "ProgramStructure",
+    "StructureBlock",
+    "StructureTagTable",
+    "TextList",
+    "TextLists",
 ]

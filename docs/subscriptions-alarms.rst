@@ -115,6 +115,32 @@ Read a snapshot without creating a subscription:
    for alarm in alarms:
        print(alarm.cpu_alarm_id, alarm.state, alarm.name)
 
+Text lists, alarm texts and alarm classes
+-----------------------------------------
+
+An alarm text may name a text list, such as ``@1%t#280K@``. ``get_text_lists`` reads the lists of
+the project and those of the PLC's system diagnostics, in every language of the project. Pass them
+on to have the texts filled in:
+
+.. code-block:: python
+
+   lists = client.get_text_lists()
+   for alarm in client.read_alarms(text_lists=lists):
+       print(alarm.texts[1033].alarm_text, alarm.hmi.priority if alarm.hmi else None)
+
+   print(lists.find("SYSTEM_SDiagS7P_CPUTextLib", 4, 1033))  # by name or number
+
+``receive_alarm_notification`` takes ``text_lists`` too. The lists change only with a download, so read
+them once. The PLC names only its system diagnostics lists. For a text with ``%t#MyList``, add the
+number of that list to ``lists.names``. A token that cannot be filled in stays in the text.
+
+``get_languages`` lists the languages, ``get_alarm_texts`` the texts of every alarm the PLC can raise, and
+``get_alarm_classes`` the alarm classes. ``Alarm.hmi`` holds the priority, class and producer of an alarm.
+
+These reads are experimental. Their layouts were recorded on a CPU 1211C FW V4.7, a CPU 1511-1 PN
+FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6, all with TLS. None of them had an active alarm, so the way
+an active system diagnostics alarm fills its texts is derived from the texts and not yet seen on a PLC.
+
 Alarm notifications
 -------------------
 

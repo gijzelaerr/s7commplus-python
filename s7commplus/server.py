@@ -25,6 +25,8 @@ Usage::
     server.start(port=11020, use_tls=True, tls_cert="cert.pem", tls_key="key.pem")
 """
 
+import copy
+import datetime
 import hashlib
 import hmac
 import logging
@@ -35,11 +37,13 @@ import ssl
 import struct
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
+from .alarm import AlarmClass, AlarmText
 from .blob_decompressor import compress_blob
 from .codec import (
     decode_header,
@@ -72,6 +76,8 @@ from .protocol import (
     ProtocolVersion,
     SoftDataType,
 )
+from .program_structure import StructureBlock, encode_program_structure
+from .text_library import encode_alarm_texts, encode_text_list_names, encode_text_lists
 from .network import (
     NETWORK_PARAMETERS_ATTRIBUTE,
     NETWORK_PARAMETERS_RID,
@@ -586,6 +592,8 @@ class DataBlock:
         self.comments: dict[int, str] = {}
         #: The IdentES document sent as attribute 2449, or None to leave the attribute out.
         self.ident_es: Optional[str] = _DEFAULT_IDENT_ES
+        #: The folders TIA Portal shows the block in, the outermost first.
+        self.folder: tuple[str, ...] = ()
         #: The start values `Client.reset_to_start_values` writes; None: a zero for every byte.
         self.start_values: Optional[bytes] = None
         #: Where :attr:`data` holds the values of a block with optimized access: the first ``retain_size`` bytes
@@ -839,6 +847,31 @@ _CPU_VARIABLES: dict[tuple[int, int], int] = {
     (Ids.NATIVE_THE_CPU_EXEC_UNIT_RID, Ids.CPU_EXEC_UNIT_CURRENT_CYCLE_TIME): 2_434_351,
 }
 
+#: What a CPU 1511-1 PN FW V2.9.9 lets its clients ask for (attribute 1037 and 1081 of RID 201), by array and element.
+_COMMUNICATION_LIMITS: dict[tuple[int, int], int] = {
+    (Ids.SYSTEM_LIMITS, 0): 250,
+    (Ids.SYSTEM_LIMITS, 1): 2000,
+    (Ids.SYSTEM_LIMITS, 2): 524_288,
+    (Ids.SYSTEM_LIMITS, 1000): 100,
+    (Ids.SYSTEM_LIMITS, 1001): 100,
+    (Ids.FREE_ITEMS, 0): 250,
+    (Ids.FREE_ITEMS, 1): 2000,
+    (Ids.FREE_ITEMS, 2): 524_288,
+}
+
+#: The text lists of the emulator by language, then number, then value: made up, in the shape of TIA's system text lists.
+_DEFAULT_TEXT_LISTS: dict[int, dict[int, dict[int, str]]] = {
+    0: {2: {0: "-"}},
+    1031: {2: {1: "STOP", 2: "RUN"}, 300: {0: "geschlossen", 1: "offen"}},
+    1033: {2: {1: "STOP", 2: "RUN"}, 300: {0: "closed", 1: "open"}},
+}
+
+#: The alarm texts of the emulator by language, then `Alarm.cpu_alarm_id`: one made-up alarm of an FB2.
+_DEFAULT_ALARM_TEXTS = {
+    1031: {0x8A37_0002_0001_0000: AlarmText(1031, "Ventil @1%d@", "Ventil @1%d@ ist @2%t#300K@", ("",) * 9)},
+    1033: {0x8A37_0002_0001_0000: AlarmText(1033, "Valve @1%d@", "Valve @1%d@ is @2%t#300K@", ("",) * 9)},
+}
+
 
 class S7CommPlusServer:
     """S7CommPlus PLC emulator for testing.
@@ -913,6 +946,16 @@ class S7CommPlusServer:
         #: The memory sizes and cycle times (ns) that reads of the CPU objects return, by (object, variable):
         #: those of a CPU 1512SP F-1 PN FW V1.8.4. A variable that is removed is refused.
         self.cpu_variables: dict[tuple[int, int], int] = dict(_CPU_VARIABLES)
+        #: The communication limits, by (array, element) of RID 201: those of a CPU 1511-1 PN FW V2.9.9.
+        self.communication_limits: dict[tuple[int, int], int] = dict(_COMMUNICATION_LIMITS)
+        #: The text lists by language (LCID, 0 for no language), then number, then value. Its languages are the project's.
+        self.text_lists: dict[int, dict[int, dict[int, str]]] = copy.deepcopy(_DEFAULT_TEXT_LISTS)
+        #: The numbers of the text lists that have a name.
+        self.text_list_names: dict[str, int] = {"SYSTEM_SDiagS7P_CPUTextLib": 2}
+        #: The configured alarm texts by language, then `Alarm.cpu_alarm_id`.
+        self.alarm_texts: dict[int, dict[int, AlarmText]] = copy.deepcopy(_DEFAULT_ALARM_TEXTS)
+        #: The alarm classes the program lists.
+        self.alarm_classes: tuple[AlarmClass, ...] = (AlarmClass(34, "No Acknowledgement", 0, False),)
         self._next_session_id = 1
         self._engineering_sessions: set[int] = set()  # those that asked for ServerSession.Role 1
         # Subscription containers and subscriptions, numbered apart from the sessions.
@@ -2282,6 +2325,9 @@ class S7CommPlusServer:
         type_object = self._type_object(explore_id) if explore_id is not None else None
         if type_object is not None:
             return bytes(response) + encode_uint32_vlq(0) + type_object + bytes(4)
+        text_object = self._text_object(explore_id) if explore_id is not None else None
+        if text_object is not None:
+            return bytes(response) + encode_uint32_vlq(0) + text_object + bytes(4)
         if explore_id is not None and not self._explore_object_exists(explore_id):
             # ReturnValue a real S7-1500 sends for an EXPLORE of an object that does not exist, RID 0 included:
             # error flag (bit 63) set, no error extension (bit 62 clear), error code -12 in the low 16 bits.
@@ -2325,13 +2371,20 @@ class S7CommPlusServer:
             response += struct.pack(">I", 0)
             return bytes(response)
 
+        requested = _requested_attributes(request_data)
+        if explore_id == Ids.ES_INFO_RID and requested is not None and Ids.CONSTANTS_GLOBAL_SYMBOLICS in requested:
+            return bytes(response) + self._program_structure_object() + bytes(4)
+
         # Return list of data blocks as objects using the real S7-1500 IDs:
         # a DataBlock object has ClassId DB_CLASS_RID and a RelationId in the DB area
         # (0x8A0E0000 | number), which is how the client recovers the DB number.
         # Every block is a child of PLCProgram, as in a live S7-1500 reply (_REAL_PROGRAM_TREE in tests/test_s7_unit.py).
-        requested = _requested_attributes(request_data)
         response += _start_of_object(Ids.NATIVE_THE_PLC_PROGRAM_RID, Ids.PLC_PROGRAM_CLASS_RID)
         response += _name_attribute("PLCProgram")
+        if requested is not None and Ids.BLOCK_ALARM_DESCRIPTION in requested:
+            # An S7-1500 sends this with the blocks that raise alarms; the emulator has no such blocks
+            response += bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(Ids.BLOCK_ALARM_DESCRIPTION)
+            response += encode_pvalue_sparse_blobs([_alarm_class_list(self.alarm_classes)])
         for db_num, db in sorted(self._data_blocks.items()):
             response += _start_of_object(Ids.DB_ACCESS_AREA_BASE | (db_num & 0xFFFF), Ids.DB_CLASS_RID)
             response += _name_attribute(db.name)
@@ -2530,6 +2583,50 @@ class S7CommPlusServer:
         obj += bytes([ElementID.TERMINATING_OBJECT])
         return bytes(obj)
 
+    def _text_object(self, rid: int) -> Optional[bytes]:
+        """The text container, a library of texts or the system diagnostics' names, or None if ``rid`` is none of them."""
+        language_id = rid & 0xFFFF
+        if rid == Ids.NATIVE_THE_TEXT_CONTAINER_RID:
+            languages = [language for language in self.text_lists if language]
+            value = encode_pvalue_array(DataType.UINT, struct.pack(f">{len(languages)}H", *languages))
+            return _object(rid, Ids.TEXT_CONTAINER_CLASS_RID, {Ids.TEXT_CONTAINER_LANGUAGES: value})
+        if rid == Ids.SYSTEM_DIAGNOSTICS_RID:
+            names = encode_pvalue_blob(encode_text_list_names(self.text_list_names))
+            return _object(rid, Ids.SYSTEM_DIAGNOSTICS_CLASS_RID, {Ids.SYSTEM_DIAGNOSTICS_TEXT_LIST_NAMES: names})
+        if rid == Ids.TEXT_LISTS_BASE_RID + language_id and language_id in self.text_lists:
+            tables, texts = encode_text_lists(self.text_lists[language_id])
+        elif rid == Ids.ALARM_TEXTS_BASE_RID + language_id and language_id in self.alarm_texts:
+            tables, texts = encode_alarm_texts(self.alarm_texts[language_id])
+        else:
+            return None
+        index = bytes((0x10, DataType.BLOB)) + encode_uint32_vlq(len(tables))
+        index += b"".join(encode_uint32_vlq(0) + encode_uint32_vlq(len(table)) + table for table in tables)
+        attributes: dict[int, bytes] = {
+            Ids.TEXT_LIBRARY_OFFSET_AREA: index,
+            Ids.TEXT_LIBRARY_STRING_AREA: encode_pvalue_blob(texts),
+        }
+        return _object(rid, Ids.TEXT_LIBRARY_CLASS_RID, attributes)
+
+    def _program_structure_object(self) -> bytes:
+        """EsInfo with the registered data blocks in their folders (see `s7commplus.program_structure`)."""
+        document = encode_program_structure(
+            [
+                StructureBlock(
+                    Ids.DB_ACCESS_AREA_BASE | number,
+                    db.name,
+                    number,
+                    "DB",
+                    "DB",
+                    "DB",
+                    f"{datetime.datetime.fromtimestamp(db.code_modified_ns // 10**9, datetime.timezone.utc):%Y-%m-%dT%H:%M:%S}Z",
+                    db.folder,
+                )
+                for number, db in sorted(self._data_blocks.items())
+            ]
+        )
+        attributes: dict[int, bytes] = {Ids.CONSTANTS_GLOBAL_SYMBOLICS: encode_pvalue_blob(document)}
+        return _object(Ids.ES_INFO_RID, Ids.ES_INFO_CLASS_RID, attributes)
+
     def _explore_object_exists(self, explore_id: int) -> bool:
         """Whether an EXPLORE target names an object this emulator has.
 
@@ -2580,7 +2677,10 @@ class S7CommPlusServer:
         # ReturnValue: success
         response += encode_uint64_vlq(0)
 
-        results = [self._read_address(access_area, lids) for access_area, lids in addresses]
+        results = [
+            self._read_limit(sub_area, lids) if access_area == Ids.OBJECT_ROOT_RID else self._read_address(access_area, lids)
+            for access_area, sub_area, lids in addresses
+        ]
 
         # Value list: ItemNumber (1-based) + PValue, terminated by ItemNumber=0
         for i, data in enumerate(results, 1):
@@ -2691,6 +2791,11 @@ class S7CommPlusServer:
         if access_area & 0xFFFF0000 != Ids.DB_ACCESS_AREA_BASE:
             return None
         return self._data_blocks.get(access_area & 0xFFFF)
+
+    def _read_limit(self, array: int, lids: list[int]) -> Optional[bytes]:
+        """The DInt answering a read of one of :attr:`communication_limits`; None for any other element."""
+        limit = self.communication_limits.get((array, lids[0])) if len(lids) == 1 else None
+        return None if limit is None else bytes([0x00, DataType.DINT]) + encode_int32_vlq(limit)
 
     def _read_address(self, access_area: int, lids: list[int]) -> Optional[bytes]:
         """The PValue answering one read item: a ClassicBlob range as a BLOB, else a symbol; None if neither."""
@@ -3481,6 +3586,28 @@ def _start_of_object(rid: int, class_id: int, class_flags: int = 0) -> bytes:
     return header + encode_uint32_vlq(class_id) + encode_uint32_vlq(class_flags) + b"\x00"
 
 
+def _object(rid: int, class_id: int, attributes: dict[int, bytes]) -> bytes:
+    """A whole object with ``attributes``, each an id with its PValue."""
+    body = b"".join(bytes([ElementID.ATTRIBUTE]) + encode_uint32_vlq(number) + value for number, value in attributes.items())
+    return _start_of_object(rid, class_id) + body + bytes([ElementID.TERMINATING_OBJECT])
+
+
+def _alarm_class_list(classes: Sequence[AlarmClass]) -> bytes:
+    """The AlarmClassList document an S7-1500 sends, which `parse_alarm_classes` reads."""
+    root = ET.Element("AlarmClassList")
+    for item in classes:
+        element = ET.SubElement(root, "AlarmClass", Name=item.name, Id=str(item.id))
+        if item.acknowledge is not None:
+            element.set("Ack", str(item.acknowledge).lower())
+        if item.priority is not None:
+            element.set("Prio", str(item.priority))
+        for tag, texts in (("DisplayName", item.display_names), ("ShortName", item.short_names)):
+            for language_id, text in texts.items():
+                ET.SubElement(element, tag, LCID=str(language_id)).text = text
+    document: bytes = ET.tostring(root, encoding="utf-8")
+    return document
+
+
 def _name_attribute(name: str) -> bytes:
     """ObjectVariableTypeName (233) attribute carrying ``name`` as a WSTRING."""
     encoded = name.encode("utf-16-be")
@@ -3512,17 +3639,17 @@ def _resolve_classic_blob(access_area: int, lids: list[int]) -> Optional[tuple[i
     return access_area & 0xFFFF, lids[1], lids[2]
 
 
-def _server_parse_item_addresses(request_data: bytes) -> tuple[list[tuple[int, list[int]]], int]:
+def _server_parse_item_addresses(request_data: bytes) -> tuple[list[tuple[int, int, list[int]]], int]:
     """Parse the ItemAddresses of a GetMultiVariables or SetMultiVariables request payload.
 
     Both start with a fixed UInt32 (LinkId / InObjectId), ItemCount and FieldCount.
 
     Returns:
-        One (access_area, LIDs after the AccessSubArea) per item, in request order,
+        One (access_area, access_sub_area, LIDs after it) per item, in request order,
         and the offset after the last address. A truncated address keeps the LIDs read.
     """
     offset = 0
-    addresses: list[tuple[int, list[int]]] = []
+    addresses: list[tuple[int, int, list[int]]] = []
 
     # LinkId / InObjectId (UInt32 fixed)
     if offset + 4 > len(request_data):
@@ -3555,7 +3682,7 @@ def _server_parse_item_addresses(request_data: bytes) -> tuple[list[tuple[int, l
         offset += consumed
 
         # AccessSubArea (first LID)
-        _access_sub_area, consumed = decode_uint32_vlq(request_data, offset)
+        access_sub_area, consumed = decode_uint32_vlq(request_data, offset)
         offset += consumed
 
         # Additional LIDs
@@ -3567,14 +3694,15 @@ def _server_parse_item_addresses(request_data: bytes) -> tuple[list[tuple[int, l
             offset += consumed
             lids.append(lid_val)
 
-        addresses.append((access_area, lids))
+        addresses.append((access_area, access_sub_area, lids))
 
     return addresses, offset
 
 
 def _server_parse_write_addresses(request_data: bytes) -> tuple[list[tuple[int, list[int]]], list[bytes]]:
     """Parse a SetMultiVariables request payload into its addresses (see above) and raw values."""
-    addresses, offset = _server_parse_item_addresses(request_data)
+    items, offset = _server_parse_item_addresses(request_data)
+    addresses = [(access_area, lids) for access_area, _, lids in items]
     if not addresses:
         return [], []
 
@@ -3605,7 +3733,7 @@ def _server_parse_read_request(request_data: bytes) -> list[Optional[tuple[int, 
         or None for an address the emulator cannot resolve as a ClassicBlob range
     """
     addresses, _ = _server_parse_item_addresses(request_data)
-    return [_resolve_classic_blob(access_area, lids) for access_area, lids in addresses]
+    return [_resolve_classic_blob(access_area, lids) for access_area, _, lids in addresses]
 
 
 def _server_parse_write_request(request_data: bytes) -> tuple[list[Optional[tuple[int, int, int]]], list[bytes]]:

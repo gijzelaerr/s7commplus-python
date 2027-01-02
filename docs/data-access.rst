@@ -476,6 +476,37 @@ without TLS) and a CPU 1512SP F-1 PN FW V3.0.3 (TLS), and on a CPU 1211C FW V4.5
 The sync client set the clock on all four; the CPU 1211C and the V3.0.3 CPU refuse
 it before a login.
 
+Communication limits
+--------------------
+
+``get_communication_limits`` returns a :class:`~s7commplus.CommunicationLimits`: how many tags one read or
+write request may hold, and how many subscriptions, subscribed tags and bytes of subscription memory the
+CPU has and has left for all clients together:
+
+.. code-block:: python
+
+    limits = client.get_communication_limits()
+    print(limits.tags_per_read, limits.subscriptions_free)
+
+A CPU 1211C FW V4.7 allows 50 tags in a request, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN FW V4.1.6
+allow 100, all with TLS. The method is experimental.
+
+Blocks in their folders
+-----------------------
+
+``get_program_structure`` returns a :class:`~s7commplus.ProgramStructure` with the blocks, PLC data types and tag
+tables of the program, each with the folders TIA Portal shows it in, its language and when it was last changed:
+
+.. code-block:: python
+
+    structure = client.get_program_structure()
+    for block in structure.blocks:
+        print("/".join(block.folder), block.name, block.block_type, block.language, block.modified)
+
+    recipes = structure.in_folder("Data", "Recipes")
+
+It is experimental, and tested on the same three CPUs. An S7-1200 lists no tag tables.
+
 Cycle time and memory usage
 ---------------------------
 
