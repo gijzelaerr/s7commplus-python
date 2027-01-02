@@ -1,6 +1,89 @@
 CHANGES
 =======
 
+0.12.0 (2027-01-02)
+-------------------
+
+A TLS connection now checks the PLC's certificate by default, so TLS connections
+without a CA or a fingerprint need a change. Large reads are 3 to 7 times faster
+over a slow network. New functions read CPU usage, text lists, alarm classes and
+the block folders, save and restore data blocks, and manage traces.
+
+### Upgrading from 0.11.0
+
+* **Breaking:** `connect()` with `use_tls=True` or `"auto"` needs `tls_ca` or
+  `tls_cert_fingerprint`, and raises `ValueError` without one. It used to accept
+  any certificate. Connect once on a network you trust with
+  `s7commplus state --host HOST --tls-insecure`, which prints the certificate's
+  fingerprint, and pass that as `tls_cert_fingerprint`. To keep the old
+  behaviour, pass `tls_allow_untrusted=True`; someone on the network can then
+  pose as the PLC and read the password (#366).
+* On the command line `--tls` needs `--tls-ca`, `--pin` or the new
+  `--tls-insecure` (#366).
+* Home Assistant users of ha-s7 must update that integration to 0.7.0 first:
+  0.6.0 and older cannot connect over TLS with this release.
+* The clients no longer ask the PLC for `ServerSession.Role` 1, the role TIA
+  Portal uses, so that an S7-1200 need not refuse one of the two while the other
+  is connected. Pass `connect(session_role=1)` for the old behaviour (#348).
+* `BlockProperties.block_type` of a system block such as `Program_Alarm` is now
+  `"SFB"` or `"SFC"`, not `"FB"` or `"FC"` (#358).
+
+### New features
+
+All of these are experimental.
+
+* `browse()` entries and `SymbolicTag` have `retain`, `accessible`, `writable`
+  and `visible`, the settings TIA Portal shows for the tag, and the raw
+  `attribute_flags` and `bitoffsetinfo_flags` (#357).
+* `ProgramObject` and `BlockProperties` have `is_failsafe` and the raw
+  `class_flags`, and `ProgramObject` has `block_type`. `block_properties()` finds
+  system blocks with `block_type="SFB"` and `"SFC"`, and the OBs MC_Servo and
+  MC_Interpolator (#358).
+* `get_cycle_time()` and `get_memory_usage()` read the CPU's cycle time and its
+  use of load, work and retain memory. `s7commplus info` shows them (#359).
+* `take_snapshot()`, `load_snapshot()` and `reset_to_start_values()` save a data
+  block's values, put them back, and set a block to its start values. Loading and
+  resetting need `connect(session_role=1)`. They work on a CPU 1511-1 PN FW V2.9.9
+  and a CPU 1512SP F-1 PN FW V4.1.6; a CPU 1211C FW V4.7 refuses them (#360, #361).
+* `get_text_lists()`, `get_languages()` and `get_alarm_texts()` read the PLC's
+  text lists, languages and configured alarm texts. `read_alarms()` and
+  `receive_alarm_notification()` accept `text_lists` to fill in texts that name a
+  text list (#364).
+* `get_alarm_classes()` reads the alarm classes, and `Alarm.hmi` has the priority,
+  class and producer of an alarm (#364).
+* `get_communication_limits()` reads how many tags a request may hold and how many
+  subscriptions are free (#364).
+* `get_program_structure()` reads blocks, data types and tag tables with their
+  TIA Portal folders (#364).
+* `get_traces()` and `get_stored_traces()` read trace jobs and saved measurements,
+  and `create_trace()`, `set_trace_enabled()`, `delete_trace()` and
+  `delete_stored_trace()` manage them. The managing calls are **untested on a real
+  PLC**; they have run on the emulator only (#365).
+* `create_block_watch()` and `receive_block_watch_result()` report the values
+  inside a running block. They are **untested on a real PLC** too (#365).
+
+### Improvements
+
+* A large `db_read_multi()`, `read_symbolic_multi()` or `read_tags()` sends up to
+  `client.max_parallel` (default 8) requests before the first reply, which made
+  reading 3000 tags over a VPN 3 to 7 times faster. Set it to `1` for the old
+  behaviour (#368).
+
+### Bug fixes
+
+* `db_read`, `db_write`, `db_read_multi` and `db_write_multi` raise `ValueError`
+  for a data block number that is not 1 to 65535, before anything is sent. They
+  cut the number to 16 bits, so a write to DB65537 changed DB1 (#367).
+* A password login without TLS works on firmware that advertises a newer
+  SystemOMS version, as reported for a CPU 1214C FW V4.7 (#363).
+* `read_identification()` and `s7commplus info` work on a CPU without a project,
+  which returns empty I&M1 to I&M3 records (#355).
+* `get_station_name()` reads names with letters outside ASCII correctly (#350).
+* Alarm texts understand tokens with a type, such as `@3W%d@`, and `%X` and `%u`
+  show a negative value as the unsigned number of its bytes (#364).
+* An alarm whose text shows an infinite value as a whole number no longer makes
+  reading alarms fail (#351).
+
 0.11.0 (2026-12-25)
 -------------------
 
