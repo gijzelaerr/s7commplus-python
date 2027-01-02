@@ -317,6 +317,23 @@ def _check_certificate_pin(tls_cert_fingerprint: Optional[str], use_tls: bool) -
     return expected
 
 
+def _check_certificate_choice(
+    use_tls: bool, tls_ca: Optional[str], tls_cert_fingerprint: Optional[str], tls_allow_untrusted: bool
+) -> None:
+    """Refuse a TLS ``connect()`` that says nothing about how to check the PLC's certificate.
+
+    Both clients call this before any network I/O.
+
+    Raises:
+        ValueError: If TLS is tried without a CA, a pin or ``tls_allow_untrusted``.
+    """
+    if use_tls and not tls_ca and tls_cert_fingerprint is None and not tls_allow_untrusted:
+        raise ValueError(
+            "TLS needs a way to check the PLC's certificate: give tls_ca or tls_cert_fingerprint, "
+            "or tls_allow_untrusted=True to accept any certificate"
+        )
+
+
 def _check_username(username: str, password: Optional[str], use_tls: bool) -> None:
     """Refuse a ``connect()`` user name that could not be used.
 
@@ -617,6 +634,7 @@ class S7CommPlusConnection(SessionCore):
         legacy_session_key_refresh_interval: Optional[float] = _DEFAULT_LEGACY_SESSION_KEY_REFRESH_INTERVAL,
         *,
         tls_cert_fingerprint: Optional[str] = None,
+        tls_allow_untrusted: bool = False,
         request_timeout: Optional[float] = None,
         explore_timeout: Optional[float] = _DEFAULT_EXPLORE_TIMEOUT,
         notification_timeout: Optional[float] = None,
@@ -645,6 +663,11 @@ class S7CommPlusConnection(SessionCore):
                 Unlike ``tls_ca`` this pins the exact certificate, which is what
                 a self-signed PLC certificate offers. Keyword-only; requires
                 ``use_tls=True``.
+            tls_allow_untrusted: Accept any certificate when neither ``tls_ca``
+                nor ``tls_cert_fingerprint`` is given. Without one of the three
+                a TLS connection is refused with ``ValueError``. The session is
+                then encrypted, but someone on the network can pose as the PLC
+                and read the password; see :ref:`certificate-check`.
             legacy_session_key_refresh_interval: Seconds between legacy
                 SessionKey renewals. Defaults to 25 minutes; pass ``None`` to
                 disable automatic renewal. S7-1200 (key family 01) and S7-1500
@@ -667,6 +690,7 @@ class S7CommPlusConnection(SessionCore):
             raise ValueError("legacy_s7_1500 requires use_tls=False")
         if legacy_session_key_refresh_interval is not None and legacy_session_key_refresh_interval <= 0:
             raise ValueError("legacy_session_key_refresh_interval must be positive or None")
+        _check_certificate_choice(use_tls, tls_ca, tls_cert_fingerprint, tls_allow_untrusted)
         _check_timeout("timeout", timeout, optional=False)
         _check_timeout("request_timeout", request_timeout)
         _check_timeout("explore_timeout", explore_timeout)

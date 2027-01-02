@@ -63,7 +63,8 @@ typically uses TLS, but older or legacy-configured controllers, such as an
 S7-1200 on V4.2 or an S7-1512SP on V2.6, use the non-TLS V1 SessionKey path.
 See :doc:`connections` for the firmware combinations reported so far. If the PLC requires custom
 client credentials or CA verification, also pass ``--plc-tls-cert``,
-``--plc-tls-key``, and/or ``--plc-tls-ca``. Certificate paths and the PLC
+``--plc-tls-key``, and/or ``--plc-tls-ca``; without a CA the run accepts any
+certificate (``tls_allow_untrusted``). Certificate paths and the PLC
 address are used for the connection but are redacted from reports; reports only
 record whether TLS, a client certificate, and CA verification were enabled.
 

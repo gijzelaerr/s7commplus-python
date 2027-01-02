@@ -155,6 +155,7 @@ from .connection import (
     SessionKeyCandidateRejectedError,
     _build_set_operating_state_payload,
     _check_timeout,
+    _check_certificate_choice,
     _check_certificate_pin,
     _check_username,
     _check_plaintext_fallback,
@@ -480,6 +481,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         tls_key: Optional[str] = None,
         tls_ca: Optional[str] = None,
         tls_cert_fingerprint: Optional[str] = None,
+        tls_allow_untrusted: bool = False,
         password: Optional[str] = None,
         username: str = "",
         allow_legacy_key_fallback: bool = True,
@@ -500,7 +502,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
             port: TCP port (default 102)
             rack: PLC rack number (unused, kept for API symmetry)
             slot: PLC slot number (unused, kept for API symmetry)
-            use_tls: Whether to activate TLS after InitSSL.
+            use_tls: Whether to activate TLS after InitSSL. TLS needs
+                ``tls_ca``, ``tls_cert_fingerprint`` or ``tls_allow_untrusted``.
             tls_cert: Path to client TLS certificate (PEM)
             tls_key: Path to client private key (PEM)
             tls_ca: Path to CA certificate for PLC verification (PEM)
@@ -509,6 +512,11 @@ class S7CommPlusAsyncClient(_ClientMethods):
                 connection unless the PLC presents that exact certificate; use it
                 instead of ``tls_ca`` for a self-signed PLC certificate. Requires
                 ``use_tls=True``: a pin is never used on a plaintext connection.
+            tls_allow_untrusted: Accept any certificate when neither ``tls_ca``
+                nor ``tls_cert_fingerprint`` is given. Without one of the three
+                a TLS connection is refused with ``ValueError``. The session is
+                then encrypted, but someone on the network can pose as the PLC
+                and read the password; see :ref:`certificate-check`.
             password: PLC password. V1 SessionKey sessions use it for the
                 post-handshake legitimation; TLS sessions pass it to
                 :meth:`authenticate` after connecting.
@@ -571,6 +579,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
             raise ValueError("legacy_session_key_refresh_interval must be positive or None")
         _check_certificate_pin(tls_cert_fingerprint, tls_first)  # validate early
         _check_username(username, password, tls_first)
+        _check_certificate_choice(tls_first, tls_ca, tls_cert_fingerprint, tls_allow_untrusted)
         remote_tsap_for_connection_type(connection_type)  # validate early
         check_session_role(session_role)
         _check_timeout("timeout", timeout, optional=False)
@@ -589,6 +598,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
             "tls_key": tls_key,
             "tls_ca": tls_ca,
             "tls_cert_fingerprint": tls_cert_fingerprint,
+            "tls_allow_untrusted": tls_allow_untrusted,
             "password": password,
             # A successful authenticate() replaces both, so a reconnect legitimates the same way.
             "username": username,

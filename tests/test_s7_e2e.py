@@ -93,6 +93,7 @@ def connect_client(client: S7CommPlusClient) -> None:
         tls_cert=PLC_TLS_CERT,
         tls_key=PLC_TLS_KEY,
         tls_ca=PLC_TLS_CA,
+        tls_allow_untrusted=PLC_TLS_CA is None,
         password=PLC_PASSWORD,
     )
 

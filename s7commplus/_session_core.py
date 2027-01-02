@@ -1516,6 +1516,12 @@ class SessionCore:
         if self._ssl_object is None:
             raise S7ConnectionError("TLS session was closed during the handshake")
         self._peer_certificate_fingerprint = _verify_pinned_certificate(self._ssl_object, self._tls_cert_fingerprint)
+        if self._tls_cert_fingerprint is None and self._ssl_object.context.verify_mode == ssl.CERT_NONE:
+            logger.warning(
+                "The PLC's TLS certificate is not checked (tls_allow_untrusted); its SHA-256 fingerprint, "
+                "to pin with tls_cert_fingerprint, is %s",
+                self._peer_certificate_fingerprint.hex() if self._peer_certificate_fingerprint else "unknown",
+            )
         # The OMS exporter secret, which new legitimation needs, is derived
         # from the handshake's key log (see _tls_key_log).
         self._oms_secret = _derive_oms_secret(self._ssl_object, keylog_path)

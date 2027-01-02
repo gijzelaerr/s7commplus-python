@@ -131,6 +131,7 @@ from .connection import (
     SessionKeyCandidateRejectedError,
     _build_set_operating_state_payload,
     _build_set_variable_payload,
+    _check_certificate_choice,
     _check_certificate_pin,
     _check_username,
     _check_plaintext_fallback,
@@ -995,6 +996,7 @@ class S7CommPlusClient(_ClientMethods):
         legacy_session_key_refresh_interval: Optional[float] = 25 * 60.0,
         *,
         tls_cert_fingerprint: Optional[str] = None,
+        tls_allow_untrusted: bool = False,
         username: str = "",
         timeout: float = 5.0,
         request_timeout: Optional[float] = None,
@@ -1015,7 +1017,8 @@ class S7CommPlusClient(_ClientMethods):
             use_tls: Whether to activate TLS (required for V2). ``"auto"``
                 tries TLS first and continues without it only when the TLS
                 handshake does not complete and no pin, CA, client certificate
-                or password is given; see :ref:`automatic-tls`.
+                or password is given; see :ref:`automatic-tls`. TLS needs
+                ``tls_ca``, ``tls_cert_fingerprint`` or ``tls_allow_untrusted``.
             tls_cert: Path to client TLS certificate (PEM)
             tls_key: Path to client private key (PEM)
             tls_ca: Path to CA certificate for PLC verification (PEM)
@@ -1024,6 +1027,11 @@ class S7CommPlusClient(_ClientMethods):
                 connection unless the PLC presents that exact certificate; use it
                 instead of ``tls_ca`` for a self-signed PLC certificate. Requires
                 ``use_tls=True``: a pin is never used on a plaintext connection.
+            tls_allow_untrusted: Accept any certificate when neither ``tls_ca``
+                nor ``tls_cert_fingerprint`` is given. Without one of the three
+                a TLS connection is refused with ``ValueError``. The session is
+                then encrypted, but someone on the network can pose as the PLC
+                and read the password; see :ref:`certificate-check`.
             password: PLC password for legitimation (V2+ with TLS)
             username: User name of a login in the PLC's local user management
                 (UMAC), sent with ``password`` in the new legitimation exchange;
@@ -1081,6 +1089,7 @@ class S7CommPlusClient(_ClientMethods):
             raise ValueError("legacy_s7_1500 requires use_tls=False")
         _check_certificate_pin(tls_cert_fingerprint, tls_first)  # validate early
         _check_username(username, password, tls_first)
+        _check_certificate_choice(tls_first, tls_ca, tls_cert_fingerprint, tls_allow_untrusted)
         remote_tsap_for_connection_type(connection_type)  # validate early
         check_session_role(session_role)
         _check_timeout("timeout", timeout, optional=False)
@@ -1097,6 +1106,7 @@ class S7CommPlusClient(_ClientMethods):
             "tls_key": tls_key,
             "tls_ca": tls_ca,
             "tls_cert_fingerprint": tls_cert_fingerprint,
+            "tls_allow_untrusted": tls_allow_untrusted,
             "password": password,
             "username": username,
             "allow_legacy_key_fallback": allow_legacy_key_fallback,
@@ -1181,6 +1191,7 @@ class S7CommPlusClient(_ClientMethods):
             tls_key=p["tls_key"],
             tls_ca=p["tls_ca"],
             tls_cert_fingerprint=p["tls_cert_fingerprint"],
+            tls_allow_untrusted=p["tls_allow_untrusted"],
             password=p["password"] or "",
             legacy_session_key_refresh_interval=p["legacy_session_key_refresh_interval"],
             _session_key_fingerprint=fingerprint,

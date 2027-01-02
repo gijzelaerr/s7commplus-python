@@ -83,7 +83,7 @@ def test_tls_only_raises_a_typed_handshake_error(plain_server: int) -> None:
     """use_tls=True against a PLC without TLS raises S7TlsHandshakeError, the cause chained."""
     client = S7CommPlusClient()
     with pytest.raises(S7TlsHandshakeError, match="did not complete") as info:
-        client.connect("127.0.0.1", port=plain_server, use_tls=True)
+        client.connect("127.0.0.1", port=plain_server, use_tls=True, tls_allow_untrusted=True)
     assert info.value.__cause__ is not None
     assert not client.connected
 
@@ -91,7 +91,7 @@ def test_tls_only_raises_a_typed_handshake_error(plain_server: int) -> None:
 def test_auto_continues_without_tls_when_the_plc_has_none(plain_server: int, caplog: pytest.LogCaptureFixture) -> None:
     client = S7CommPlusClient()
     with caplog.at_level(logging.WARNING, logger="s7commplus.connection"):
-        client.connect("127.0.0.1", port=plain_server, use_tls="auto")
+        client.connect("127.0.0.1", port=plain_server, use_tls="auto", tls_allow_untrusted=True)
     try:
         assert client.connected
         assert client.peer_certificate_fingerprint() is None
@@ -107,7 +107,7 @@ async def test_async_auto_continues_without_tls_when_the_plc_has_none(
 ) -> None:
     client = S7CommPlusAsyncClient()
     with caplog.at_level(logging.WARNING, logger="s7commplus.connection"):
-        await client.connect("127.0.0.1", port=plain_server, use_tls="auto")
+        await client.connect("127.0.0.1", port=plain_server, use_tls="auto", tls_allow_untrusted=True)
     try:
         assert client.connected
         assert client.peer_certificate_fingerprint() is None
@@ -148,7 +148,7 @@ def test_auto_never_continues_without_tls_when_tls_was_configured(
     }[option]
     client = S7CommPlusClient()
     with pytest.raises(S7TlsHandshakeError, match=f"does not fall back to plaintext because {reason}"):
-        client.connect("127.0.0.1", port=plain_server, use_tls="auto", **options)
+        client.connect("127.0.0.1", port=plain_server, use_tls="auto", tls_allow_untrusted=True, **options)
     assert not client.connected
 
 
@@ -165,7 +165,7 @@ async def test_async_auto_never_continues_without_tls_when_tls_was_configured(
 ) -> None:
     client = S7CommPlusAsyncClient()
     with pytest.raises(S7TlsHandshakeError, match=f"does not fall back to plaintext because {reason}"):
-        await client.connect("127.0.0.1", port=plain_server, use_tls="auto", **option)
+        await client.connect("127.0.0.1", port=plain_server, use_tls="auto", tls_allow_untrusted=True, **option)
     assert not client.connected
 
 
@@ -174,7 +174,7 @@ def test_auto_uses_tls_when_offered(tls_server: tuple[int, str]) -> None:
     port, cert_path = tls_server
     for options in ({}, {"tls_cert_fingerprint": _certificate_sha256_hex(cert_path)}):
         client = S7CommPlusClient()
-        client.connect("127.0.0.1", port=port, use_tls="auto", **options)
+        client.connect("127.0.0.1", port=port, use_tls="auto", tls_allow_untrusted=True, **options)
         try:
             assert client.peer_certificate_fingerprint() == bytes.fromhex(_certificate_sha256_hex(cert_path))
         finally:
@@ -206,7 +206,7 @@ def test_emulator_waits_out_a_client_that_stalls_before_its_finished(
     monkeypatch.setattr(transport.ISOTCPConnection, "send_data", stall_before_the_finished)
     client = S7CommPlusClient()
     try:
-        client.connect("127.0.0.1", port=srv.port, use_tls="auto")
+        client.connect("127.0.0.1", port=srv.port, use_tls="auto", tls_allow_untrusted=True)
         assert client.peer_certificate_fingerprint() == bytes.fromhex(_certificate_sha256_hex(cert_path))
         assert client.db_read(1, 0, 2) == b"\x56\x78"
     finally:
@@ -220,7 +220,7 @@ async def test_async_auto_uses_tls_when_offered(tls_server: tuple[int, str]) -> 
     port, cert_path = tls_server
     for options in ({}, {"tls_cert_fingerprint": _certificate_sha256_hex(cert_path)}):
         client = S7CommPlusAsyncClient()
-        await client.connect("127.0.0.1", port=port, use_tls="auto", **options)
+        await client.connect("127.0.0.1", port=port, use_tls="auto", tls_allow_untrusted=True, **options)
         try:
             assert client.peer_certificate_fingerprint() == bytes.fromhex(_certificate_sha256_hex(cert_path))
         finally:
@@ -242,7 +242,7 @@ def test_a_failure_after_the_handshake_never_falls_back(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(client, "_open_connection_with_key_fallback", fake_open)
     with pytest.raises(S7ConnectionError, match="session setup was rejected"):
-        client.connect("plc", use_tls="auto")
+        client.connect("plc", use_tls="auto", tls_allow_untrusted=True)
     assert seen == [True]
 
 
@@ -258,7 +258,7 @@ async def test_async_a_failure_after_the_handshake_never_falls_back(monkeypatch:
 
     monkeypatch.setattr(client, "_open_connection_with_key_fallback", fake_open)
     with pytest.raises(S7ConnectionError, match="session setup was rejected"):
-        await client.connect("plc", use_tls="auto")
+        await client.connect("plc", use_tls="auto", tls_allow_untrusted=True)
     assert seen == [True]
 
 
@@ -274,7 +274,7 @@ def test_every_reconnect_tries_tls_first(monkeypatch: pytest.MonkeyPatch) -> Non
             raise S7TlsHandshakeError("TLS handshake with the PLC did not complete: Connection closed by peer")
 
     monkeypatch.setattr(client, "_open_connection_with_key_fallback", fake_open)
-    client.connect("plc", use_tls="auto")
+    client.connect("plc", use_tls="auto", tls_allow_untrusted=True)
     client._open_connection()  # what a reconnect runs
     assert seen == [True, False, True, False]
 
@@ -291,7 +291,7 @@ async def test_async_every_reconnect_tries_tls_first(monkeypatch: pytest.MonkeyP
             raise S7TlsHandshakeError("TLS handshake with the PLC did not complete: Connection closed by peer")
 
     monkeypatch.setattr(client, "_open_connection_with_key_fallback", fake_open)
-    await client.connect("plc", use_tls="auto")
+    await client.connect("plc", use_tls="auto", tls_allow_untrusted=True)
     await client._open_connection()
     assert seen == [True, False, True, False]
 
@@ -299,7 +299,7 @@ async def test_async_every_reconnect_tries_tls_first(monkeypatch: pytest.MonkeyP
 def test_reconnect_keeps_the_automatic_mode(plain_server: int) -> None:
     """browse()'s reconnect after a dropped connection reopens with "auto" again."""
     client = S7CommPlusClient()
-    client.connect("127.0.0.1", port=plain_server, use_tls="auto")
+    client.connect("127.0.0.1", port=plain_server, use_tls="auto", tls_allow_untrusted=True)
     try:
         client._reconnect()
         assert client.connected
@@ -313,7 +313,7 @@ def test_reconnect_keeps_the_automatic_mode(plain_server: int) -> None:
 async def test_async_reconnect_keeps_the_automatic_mode(plain_server: int) -> None:
     """The async reconnect re-runs connect() from the stored parameters, which must accept them."""
     client = S7CommPlusAsyncClient()
-    await client.connect("127.0.0.1", port=plain_server, use_tls="auto")
+    await client.connect("127.0.0.1", port=plain_server, use_tls="auto", tls_allow_untrusted=True)
     try:
         await client._reconnect()
         assert client.connected

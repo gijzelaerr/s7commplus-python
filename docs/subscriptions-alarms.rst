@@ -70,7 +70,7 @@ callbacks. The async client provides an async iterator and a queue-like view:
    from s7commplus import AsyncClient
 
    async with AsyncClient() as client:
-       await client.connect("192.168.1.10", use_tls=True)
+       await client.connect("192.168.1.10", use_tls=True, tls_ca="plc-ca.pem")
        catalog = await client.refresh_tag_catalog()
        subscription_id = await client.create_subscription(list(catalog)[:2])
        try:

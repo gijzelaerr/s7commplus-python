@@ -8,7 +8,8 @@ options after the command name: ``--host`` (required), ``--port``, ``--timeout``
 (seconds for the connection setup, default 5; raise it on a slow link such as a
 VPN, where a TLS handshake alone can take several seconds), the password
 and ``--username`` options described below, and the TLS options ``--tls``, ``--tls-ca``,
-``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint`` (alias ``--pin``).
+``--tls-cert``, ``--tls-key``, ``--tls-cert-fingerprint`` (alias ``--pin``) and
+``--tls-insecure``.
 ``s7commplus COMMAND --help`` lists them all.
 
 ``--connection-type`` chooses the client role the connection presents: ``hmi``
@@ -20,20 +21,23 @@ checked on other PLCs or firmware, so try ``es`` if a password is refused:
 
 .. code-block:: console
 
-   s7commplus state --host 192.168.1.10 --tls --connection-type es --ask-password
+   s7commplus state --host 192.168.1.10 --pin 3f1a...c09e --connection-type es --ask-password
 
 TLS
 ---
 
-``--tls-ca``, ``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint`` imply
+TLS needs ``--tls-ca`` or ``--pin`` to check the PLC certificate, or
+``--tls-insecure`` to accept any. These, ``--tls-cert`` and ``--tls-key`` imply
 ``--tls``: asking for a certificate check never leaves the connection in
 plaintext. ``--tls-cert`` and ``--tls-key`` must be given together. With TLS the
 PLC certificate's SHA-256 fingerprint is printed to stderr on connect, so you
-can copy it into ``--pin``:
+can copy it into ``--pin``. Use ``--tls-insecure`` to read it once, on a network
+you trust: with it someone on the network can pose as the PLC and read the
+password.
 
 .. code-block:: console
 
-   s7commplus state --host 192.168.1.10 --tls
+   s7commplus state --host 192.168.1.10 --tls-insecure
    s7commplus state --host 192.168.1.10 --tls-ca plc-ca.pem
    s7commplus state --host 192.168.1.10 --pin 3f1a...c09e
 
@@ -75,7 +79,7 @@ that is a usage error (exit 2):
    s7commplus info --host 192.168.1.10 --pin 3f1a...c09e --username operator   # prompts
 
    export S7COMMPLUS_USERNAME=operator S7COMMPLUS_PASSWORD='...'
-   s7commplus db-read --host 192.168.1.10 --tls 1 0 4
+   s7commplus db-read --host 192.168.1.10 --pin 3f1a...c09e 1 0 4
 
 Browse and read
 ---------------
@@ -125,7 +129,7 @@ PLC information
 .. code-block:: console
 
    s7commplus info --host 192.168.1.10
-   s7commplus info --host 192.168.1.10 --tls --json
+   s7commplus info --host 192.168.1.10 --pin 3f1a...c09e --json
 
 ``info`` prints the module and its name in the TIA project, the article number,
 the full firmware version (``V4.5.2``), the hardware revision, the serial number,
