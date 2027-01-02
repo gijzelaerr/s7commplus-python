@@ -49,6 +49,8 @@ READS = {
     "get_alarm_classes",
     "get_communication_limits",
     "get_program_structure",
+    "get_traces",
+    "get_stored_traces",
     "take_snapshot",
 }
 WRITES = (

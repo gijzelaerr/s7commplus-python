@@ -230,6 +230,7 @@ class SubscriptionRegistry:
                     tuple(state.callbacks),
                 )
                 for subscription_id, state in self._states.items()
+                if state.items  # one without tags is that of a block watch, whose job went with the session
             ]
         self._states.clear()
         self._orphans.clear()

@@ -75,6 +75,21 @@ from .text_library import (
     parse_text_list_names,
     parse_text_lists,
 )
+from .trace import (
+    STORED_TRACE_ATTRIBUTES,
+    STORED_TRACE_RESULT_ATTRIBUTES,
+    TRACE_ATTRIBUTES,
+    TRACE_RESULT_ATTRIBUTES,
+    BlockWatchResult,
+    StoredTrace,
+    Trace,
+    create_trace_payload,
+    create_watch_payload,
+    create_watch_subscription_payload,
+    parse_stored_traces,
+    parse_traces,
+    watch_result,
+)
 from .network import (
     NETWORK_PARAMETERS_ATTRIBUTE,
     NETWORK_PARAMETERS_RID,
@@ -115,6 +130,7 @@ from .connection import (
     S7CommPlusConnection,
     SessionKeyCandidateRejectedError,
     _build_set_operating_state_payload,
+    _build_set_variable_payload,
     _check_certificate_pin,
     _check_username,
     _check_plaintext_fallback,
@@ -827,6 +843,8 @@ class S7CommPlusClient(_ClientMethods):
         self._subscription_relation_id = 0x7FFFC001
         self._subscriptions = SubscriptionRegistry()
         self._alarm_subscription_ids: set[int] = set()
+        # The job and the subscription reference of each block watch, by the id of its subscription.
+        self._block_watches: dict[int, tuple[int, int]] = {}
         # Deleted alarm subscriptions whose late frames are dropped, not returned.
         self._retired_alarm_subscription_ids: set[int] = set()
         self._alarm_notification_frames: deque[bytes] = deque(maxlen=100)
@@ -1241,6 +1259,7 @@ class S7CommPlusClient(_ClientMethods):
         """
         self._subscriptions.clear()
         self._alarm_subscription_ids.clear()
+        self._block_watches.clear()
         self._retired_alarm_subscription_ids.clear()
         self._alarm_notification_frames.clear()
         if self._connection is not None:
@@ -1323,6 +1342,7 @@ class S7CommPlusClient(_ClientMethods):
         """Disconnect from PLC."""
         self._subscriptions.clear()
         self._alarm_subscription_ids.clear()
+        self._block_watches.clear()
         self._retired_alarm_subscription_ids.clear()
         self._alarm_notification_frames.clear()
         if self._connection:
@@ -3054,6 +3074,253 @@ class S7CommPlusClient(_ClientMethods):
         self._subscriptions.unregister(subscription_id)
         logger.info(f"Subscription {subscription_id:#x} deleted")
 
+    @_retry_on_dropped_connection
+    def get_traces(self, with_results: bool = False) -> tuple[Trace, ...]:
+        """Read the trace jobs in the PLC, those of TIA Portal too.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.trace`.
+
+        Args:
+            with_results: Also read `Trace.result` and `Trace.samples` of each, which can be large.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed.
+        """
+        attributes = TRACE_ATTRIBUTES + (TRACE_RESULT_ATTRIBUTES if with_results else ())
+        return parse_traces(self.explore(Ids.NATIVE_THE_TIS_JOB_CONTAINER_RID, attributes))
+
+    @_retry_on_dropped_connection
+    def get_stored_traces(self, with_results: bool = False) -> tuple[StoredTrace, ...]:
+        """Read the trace measurements saved on the PLC's memory card; none on a PLC that saves no measurements.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.trace`.
+
+        Args:
+            with_results: Also read `StoredTrace.result` and `StoredTrace.samples` of each, which can be large.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed.
+        """
+        attributes = STORED_TRACE_ATTRIBUTES + (STORED_TRACE_RESULT_ATTRIBUTES if with_results else ())
+        reply = self._explore_if_found(Ids.NATIVE_THE_MEASUREMENT_CONTAINER_RID, attributes)
+        return () if reply is None else parse_stored_traces(reply)
+
+    def create_trace(
+        self,
+        name: str,
+        request: bytes,
+        trigger: bytes,
+        interpretation: bytes,
+        buffer_size: int,
+        *,
+        client_data: Optional[bytes] = None,
+        permanent: bool = True,
+        enabled: bool = True,
+    ) -> int:
+        """Install a trace job in the PLC and return its object id.
+
+        .. warning:: This method is **experimental** and was never run on a PLC. It changes the PLC: the job uses its
+           memory and cycle time until `delete_trace`.
+
+        The byte strings are those of a trace that TIA Portal made, e.g. of `get_traces`. When the trigger came,
+        ``get_traces(with_results=True)`` has the recording; see `Trace.completed`. It is never retried.
+
+        Args:
+            name: The name of the trace.
+            request: What to record (see `s7commplus.trace`).
+            trigger: When to record.
+            interpretation: How to read the samples.
+            buffer_size: The bytes to reserve for the samples.
+            client_data: Anything to store with the job.
+            permanent: Keep the job when this connection ends.
+            enabled: Have it wait for its trigger at once; else `set_trace_enabled` starts it.
+
+        Raises:
+            ValueError: If a byte string is empty or the size is out of range. Nothing is sent.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses it. A note on the error tells if the job was left in the PLC.
+        """
+        payload = create_trace_payload(name, request, trigger, interpretation, buffer_size, client_data, permanent)
+        trace_id = self._create_job_objects(payload, 1, "Creation of the trace")[0]
+        if enabled:
+            try:
+                self.set_trace_enabled(trace_id, True)
+            except S7Error as error:
+                error.add_note(f"The trace job {trace_id:#x} is in the PLC, and was not enabled")
+                raise
+        return trace_id
+
+    def set_trace_enabled(self, trace_id: int, enabled: bool) -> None:
+        """Have a trace job wait for its trigger, again if it already recorded, or stop it.
+
+        .. warning:: This method is **experimental** and was never run on a PLC. It is never retried.
+
+        Args:
+            trace_id: The `Trace.object_id`.
+            enabled: Whether it should run.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses it.
+        """
+        value = bytes([0x00, DataType.BOOL, enabled])
+        self._set_job_variable(trace_id, Ids.TIS_JOB_ENABLED_CONFIGURED, value, "Enabling or disabling the trace")
+
+    def delete_trace(self, trace_id: int) -> None:
+        """Remove a trace job and its recording from the PLC.
+
+        .. warning:: This method is **experimental** and was never run on a PLC. It is never retried.
+
+        Args:
+            trace_id: The `Trace.object_id`.
+
+        Raises:
+            KeyError: If the PLC has no trace with that id. Nothing is deleted.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses it.
+        """
+        if trace_id not in {trace.object_id for trace in self.get_traces()}:
+            raise KeyError(f"Unknown trace {trace_id:#x}")
+        self._delete_job_object(trace_id, "Deletion of the trace")
+
+    def delete_stored_trace(self, trace_id: int) -> None:
+        """Delete a trace measurement from the PLC's memory card.
+
+        .. warning:: This method is **experimental** and was never run on a PLC. It is never retried.
+
+        Args:
+            trace_id: The `StoredTrace.object_id`.
+
+        Raises:
+            KeyError: If the PLC has no measurement with that id. Nothing is deleted.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses it.
+        """
+        if trace_id not in {trace.object_id for trace in self.get_stored_traces()}:
+            raise KeyError(f"Unknown trace measurement {trace_id:#x}")
+        self._delete_job_object(trace_id, "Deletion of the trace measurement")
+
+    def create_block_watch(self, name: str, request: bytes, trigger: bytes) -> int:
+        """Have the PLC report the values inside a running block, as TIA Portal's block editor shows them online.
+
+        .. warning:: This method is **experimental** and was never run on a PLC. It changes the PLC: watching takes
+           cycle time until `delete_block_watch` or the end of the connection.
+
+        Read the reports with `receive_block_watch_result`. It is never retried.
+
+        Args:
+            name: A name for the job.
+            request: What to watch (see `s7commplus.trace`).
+            trigger: When to watch.
+
+        Returns:
+            The id of the watch, for `receive_block_watch_result` and `delete_block_watch`.
+
+        Raises:
+            ValueError: If a byte string is empty. Nothing is sent.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7RequestError: If the PLC gave the session no subscription container.
+            S7ReturnValueError: If the PLC refuses it. What was made before is removed again.
+        """
+        connection = self._require_connected()
+        container = connection.subscription_container_id
+        if container == 0:
+            raise S7RequestError("PLC did not provide a subscription container object")
+        session = connection.session_id
+        job = self._create_job_objects(create_watch_payload(session, name, request, trigger), 1, "Creation of the block watch")[0]
+        created = [job]
+        try:
+            payload = create_watch_subscription_payload(container, session, job, name)
+            watch_id, reference = self._create_job_objects(payload, 2, "Subscription to the block watch")[:2]
+            created.insert(0, watch_id)
+            self._subscriptions.register(
+                watch_id, (), change_counter=1, credit_limit=-1, credit_step=0, queue_size=_BLOCK_WATCH_QUEUE_SIZE
+            )
+            self._set_job_variable(
+                job, Ids.TIS_JOB_ENABLED_CONFIGURED, bytes([0x00, DataType.BOOL, 1]), "Start of the block watch"
+            )
+            self._add_block_watch_credit(reference)
+        except S7Error:
+            for object_id in created:
+                try:
+                    self._delete_job_object(object_id, "Removal of the block watch")
+                except S7Error as ending:
+                    logger.debug("Could not remove the block watch: %s", ending)
+            self._subscriptions.unregister(created[0])
+            raise
+        self._block_watches[watch_id] = (job, reference)
+        return watch_id
+
+    def receive_block_watch_result(self, watch_id: int, timeout: Optional[float] = None) -> BlockWatchResult:
+        """Block until the PLC reports on a block watch, and ask it for the next report.
+
+        .. warning:: This method is **experimental** and was never run on a PLC.
+
+        Args:
+            watch_id: What `create_block_watch` returned.
+            timeout: As of `receive_subscription_notification`.
+
+        Raises:
+            KeyError: If there is no such watch in this session.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7TimeoutError: If no report came in time.
+        """
+        if watch_id not in self._block_watches:
+            raise KeyError(f"Unknown block watch {watch_id:#x}")
+        notification = self.receive_subscription_notification(watch_id, timeout)
+        self._add_block_watch_credit(self._block_watches[watch_id][1])
+        return watch_result(notification)
+
+    def delete_block_watch(self, watch_id: int) -> None:
+        """Stop a block watch and remove it from the PLC.
+
+        .. warning:: This method is **experimental** and was never run on a PLC.
+
+        Args:
+            watch_id: What `create_block_watch` returned.
+
+        Raises:
+            KeyError: If there is no such watch in this session. Nothing is sent.
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses it.
+        """
+        self._require_connected()
+        job, _ = self._block_watches.pop(watch_id)
+        self._subscriptions.unregister(watch_id)
+        try:
+            self._delete_job_object(watch_id, "Deletion of the subscription to the block watch")
+        finally:
+            self._delete_job_object(job, "Deletion of the block watch")
+
+    def _add_block_watch_credit(self, reference: int) -> None:
+        """Let the PLC send one more report of a block watch."""
+        value = bytes([0x00, DataType.USINT, 1])
+        self._set_job_variable(reference, Ids.TIS_SUBSCRIPTION_REF_ADD_CREDIT, value, "Request of a block watch report")
+
+    def _create_job_objects(self, payload: bytes, count: int, operation: str) -> list[int]:
+        """Send a CreateObject and return the ids of the objects, at least ``count``."""
+        connection = self._require_connected()
+        response = connection.send_request(FunctionCode.CREATE_OBJECT, payload, integrity_tail=len(payload) - 11)
+        parse_or_raise_for_return_value(response, operation)
+        object_ids, _, _ = parse_create_object_session_id(response)
+        if len(object_ids) < count:
+            raise S7ProtocolError(f"{operation}: the PLC returned {len(object_ids)} of {count} object ids")
+        return object_ids
+
+    def _set_job_variable(self, object_id: int, attribute: int, value: bytes, operation: str) -> None:
+        connection = self._require_connected()
+        payload = _build_set_variable_payload(object_id, attribute, value)
+        parse_or_raise_for_return_value(connection.send_request(FunctionCode.SET_VARIABLE, payload, integrity_tail=4), operation)
+
+    def _delete_job_object(self, object_id: int, operation: str) -> None:
+        connection = self._require_connected()
+        payload = build_delete_subscription_request(object_id, connection.write_delete_qualifier_version)
+        parse_or_raise_for_return_value(connection.send_request(FunctionCode.DELETE_OBJECT, payload), operation)
+
     def create_alarm_subscription(
         self,
         language_ids: Optional[list[LanguageId | int]] = None,
@@ -3211,6 +3478,9 @@ class S7CommPlusClient(_ClientMethods):
     def __exit__(self, *args: Any) -> None:
         self.disconnect()
 
+
+#: Reports of a block watch kept until they are received; the PLC sends one for each credit.
+_BLOCK_WATCH_QUEUE_SIZE = 10
 
 # -- Request/response builders (module-level for reuse by async client) --
 

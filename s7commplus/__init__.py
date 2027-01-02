@@ -59,6 +59,7 @@ from .server import S7CommPlusServer as Server
 from .snapshot import DataBlockSnapshot
 from .text_library import TextList, TextLists
 from .subscription import SubscriptionDiagnostics, SubscriptionItem, SubscriptionNotification, SubscriptionRestoreResult
+from .trace import BlockWatchResult, StoredTrace, Trace
 from .tag_browser import (
     DataBlock as ExploreDataBlock,
 )
@@ -147,4 +148,7 @@ __all__ = [
     "StructureTagTable",
     "TextList",
     "TextLists",
+    "BlockWatchResult",
+    "StoredTrace",
+    "Trace",
 ]

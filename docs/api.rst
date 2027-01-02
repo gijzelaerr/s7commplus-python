@@ -39,6 +39,14 @@ Clients
 
 .. autoclass:: s7commplus.StructureTagTable
 
+.. autoclass:: s7commplus.Trace
+   :members: completed
+
+.. autoclass:: s7commplus.StoredTrace
+
+.. autoclass:: s7commplus.BlockWatchResult
+   :members: rlo, executions
+
 .. autoclass:: s7commplus.DataBlockSnapshot
 
 Symbolic tags
