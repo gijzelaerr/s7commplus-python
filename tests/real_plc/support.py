@@ -198,12 +198,14 @@ def _client_supports(client: Any, feature: str) -> bool:
         return "tls_cert_fingerprint" in inspect.signature(client.connect).parameters and callable(
             getattr(client, "peer_certificate_fingerprint", None)
         )
+    if feature == "untrusted_certificates":
+        return "tls_allow_untrusted" in inspect.signature(client.connect).parameters
     if feature == "operating_state_control":
         return callable(getattr(client, "request_operating_state", None))
     raise ValueError(f"unknown feature {feature!r}")
 
 
-def _connect_arguments(config: PLCConfig, overrides: dict[str, Any]) -> dict[str, Any]:
+def _connect_arguments(client: Any, config: PLCConfig, overrides: dict[str, Any]) -> dict[str, Any]:
     arguments: dict[str, Any] = {
         "port": config.port,
         "rack": config.rack,
@@ -214,6 +216,9 @@ def _connect_arguments(config: PLCConfig, overrides: dict[str, Any]) -> dict[str
         "tls_ca": config.tls_ca,
         "password": config.password,
     }
+    # A run without a CA file accepts the PLC's certificate; releases up to 0.11.0 did so without being told.
+    if config.use_tls and config.tls_ca is None and _client_supports(client, "untrusted_certificates"):
+        arguments["tls_allow_untrusted"] = True
     arguments.update(overrides)
     return arguments
 
@@ -247,7 +252,7 @@ class S7CommPlusAdapter:
         self.client = Client()
 
     def connect(self, **overrides: Any) -> None:
-        arguments, password = _split_login(self.config, _connect_arguments(self.config, overrides))
+        arguments, password = _split_login(self.config, _connect_arguments(self.client, self.config, overrides))
         self.client.connect(self.config.host, **arguments)
         if password is not None:
             self.client.authenticate(password, self.config.username or "")
@@ -349,7 +354,7 @@ class AsyncS7CommPlusAdapter:
         return self.loop.run_until_complete(call())
 
     def connect(self, **overrides: Any) -> None:
-        arguments, password = _split_login(self.config, _connect_arguments(self.config, overrides))
+        arguments, password = _split_login(self.config, _connect_arguments(self.client, self.config, overrides))
         self._run(lambda: self.client.connect(self.config.host, **arguments))
         if password is not None:
             self._run(lambda: self.client.authenticate(password, self.config.username or ""))

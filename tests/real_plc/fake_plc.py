@@ -112,9 +112,17 @@ class FakeClient:
         password: Optional[str] = None,
         *,
         tls_cert_fingerprint: Optional[str] = None,
+        tls_allow_untrusted: bool = False,
     ) -> None:
         del host, port, rack, slot, tls_cert, tls_key
-        self._last_connect = {"use_tls": use_tls, "password": password, "tls_cert_fingerprint": tls_cert_fingerprint}
+        if use_tls and tls_ca is None and tls_cert_fingerprint is None and not tls_allow_untrusted:
+            raise ValueError("TLS needs a way to check the PLC's certificate")
+        self._last_connect = {
+            "use_tls": use_tls,
+            "password": password,
+            "tls_cert_fingerprint": tls_cert_fingerprint,
+            "tls_allow_untrusted": tls_allow_untrusted,
+        }
         if tls_ca is not None:
             raise ssl.SSLCertVerificationError("certificate verify failed: unable to get local issuer certificate")
         if tls_cert_fingerprint is not None and bytes.fromhex(tls_cert_fingerprint) != FAKE_CERTIFICATE_FINGERPRINT:

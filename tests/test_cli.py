@@ -342,7 +342,7 @@ def test_cli_connection_type_reaches_the_emulator(emulator: tuple[S7CommPlusServ
 
 
 def test_cli_prints_the_fingerprint_when_tls(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["state", "--host", "plc", "--tls"]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure"]) == 0
     assert "ab" * 32 in capsys.readouterr().err
 
 
@@ -606,7 +606,7 @@ def test_cli_connect_os_and_tls_errors_exit_1(
         raise error
 
     monkeypatch.setattr(fake_client, "connect", fail)
-    assert main(["state", "--host", "plc", "--tls"]) == 1
+    assert main(["state", "--host", "plc", "--tls-insecure"]) == 1
     assert "error:" in capsys.readouterr().err
 
 
@@ -727,10 +727,26 @@ def test_cli_client_certificate_and_key_imply_tls(fake_client: _FakeClient, tmp_
     cert, key = tmp_path / "client.pem", tmp_path / "client.key"
     cert.write_bytes(b"")
     key.write_bytes(b"")
-    assert main(["state", "--host", "plc", "--tls-cert", str(cert), "--tls-key", str(key)]) == 0
+    assert main(["state", "--host", "plc", "--tls-cert", str(cert), "--tls-key", str(key), "--pin", "ab" * 32]) == 0
     assert fake_client.connect_kwargs["use_tls"] is True
     assert fake_client.connect_kwargs["tls_cert"] == str(cert)
     assert fake_client.connect_kwargs["tls_key"] == str(key)
+
+
+def test_cli_tls_without_a_certificate_check_is_a_usage_error(
+    fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _exit_code(["state", "--host", "plc", "--tls"]) == 2
+    assert "--tls-insecure to accept any" in capsys.readouterr().err
+    assert not fake_client.connected
+
+
+def test_cli_tls_insecure_accepts_any_certificate(fake_client: _FakeClient) -> None:
+    assert main(["state", "--host", "plc", "--tls-insecure"]) == 0
+    assert fake_client.connect_kwargs["use_tls"] is True
+    assert fake_client.connect_kwargs["tls_allow_untrusted"] is True
+    assert main(["state", "--host", "plc", "--pin", "ab" * 32]) == 0
+    assert fake_client.connect_kwargs["tls_allow_untrusted"] is False
 
 
 @pytest.mark.parametrize("option", ["--tls-cert", "--tls-key"])
@@ -989,7 +1005,7 @@ def test_parser_has_no_username_by_default(fake_client: _FakeClient) -> None:
 
 
 def test_cli_username_option_is_passed_through(fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["state", "--host", "plc", "--tls", "--username", _USER, "--password", _SECRET]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", _USER, "--password", _SECRET]) == 0
     assert fake_client.connect_kwargs["username"] == _USER
     assert fake_client.connect_kwargs["password"] == _SECRET
     captured = capsys.readouterr()
@@ -999,7 +1015,7 @@ def test_cli_username_option_is_passed_through(fake_client: _FakeClient, capsys:
 def test_cli_username_from_the_environment(fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("S7COMMPLUS_USERNAME", _USER)
     monkeypatch.setenv("S7COMMPLUS_PASSWORD", _SECRET)
-    assert main(["state", "--host", "plc", "--tls"]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure"]) == 0
     assert fake_client.connect_kwargs["username"] == _USER
     assert fake_client.connect_kwargs["password"] == _SECRET
 
@@ -1007,10 +1023,10 @@ def test_cli_username_from_the_environment(fake_client: _FakeClient, monkeypatch
 def test_cli_username_option_overrides_the_environment(fake_client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("S7COMMPLUS_USERNAME", "from-env")
     monkeypatch.setenv("S7COMMPLUS_PASSWORD", _SECRET)
-    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", _USER]) == 0
     assert fake_client.connect_kwargs["username"] == _USER
     # An empty --username clears the variable: the access-level password alone.
-    assert main(["state", "--host", "plc", "--tls", "--username", ""]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", ""]) == 0
     assert fake_client.connect_kwargs["username"] == ""
 
 
@@ -1025,7 +1041,7 @@ def test_cli_username_without_a_password_prompts_on_a_terminal(
 
     _tty(monkeypatch, True)
     monkeypatch.setattr("s7commplus.cli._common.getpass.getpass", fake_getpass)
-    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", _USER]) == 0
     assert prompts == ["PLC password: "]
     assert fake_client.connect_kwargs["password"] == _SECRET
     captured = capsys.readouterr()
@@ -1039,7 +1055,7 @@ def test_cli_username_with_a_password_does_not_prompt(fake_client: _FakeClient, 
     _tty(monkeypatch, True)
     monkeypatch.setattr("s7commplus.cli._common.getpass.getpass", no_prompt)
     monkeypatch.setenv("S7COMMPLUS_PASSWORD", _SECRET)
-    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 0
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", _USER]) == 0
 
 
 @pytest.mark.parametrize("prompt_answer", [None, ""])
@@ -1051,7 +1067,7 @@ def test_cli_username_without_a_password_is_a_usage_error(
     else:
         _tty(monkeypatch, True)
         monkeypatch.setattr("s7commplus.cli._common.getpass.getpass", lambda prompt="", stream=None: prompt_answer)
-    assert main(["state", "--host", "plc", "--tls", "--username", _USER]) == 2
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", _USER]) == 2
     assert "password" in capsys.readouterr().err
     assert not fake_client.connected
 
@@ -1059,7 +1075,7 @@ def test_cli_username_without_a_password_is_a_usage_error(
 def test_cli_username_with_an_empty_password_option_is_a_usage_error(
     fake_client: _FakeClient, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["state", "--host", "plc", "--tls", "--username", _USER, "--password", ""]) == 2
+    assert main(["state", "--host", "plc", "--tls-insecure", "--username", _USER, "--password", ""]) == 2
     assert not fake_client.connected
 
 

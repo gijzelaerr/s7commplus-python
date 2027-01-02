@@ -159,7 +159,7 @@ def iter_preset_streams(data: bytes) -> Iterator[PresetStream]:
         from s7commplus.protocol import Ids
 
         with Client() as client:
-            client.connect("192.168.1.10", use_tls=True)
+            client.connect("192.168.1.10", use_tls=True, tls_ca="plc-ca.pem")
             raw = client.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, [Ids.DATA_INTERFACE_LINE_COMMENTS])
             for stream in iter_preset_streams(raw):
                 if stream.preset.kind == "LineComm":

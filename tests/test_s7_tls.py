@@ -1,5 +1,6 @@
 """Tests for S7CommPlus async client TLS support."""
 
+import asyncio
 import contextlib
 import hashlib
 import logging
@@ -858,6 +859,41 @@ class TestSyncClientV2WithTLS:
             assert client.peer_certificate_fingerprint() == bytes.fromhex(pin)
         finally:
             client.disconnect()
+
+    def test_any_certificate_is_accepted_only_when_asked(
+        self, tls_server_sync: tuple[S7CommPlusServer, str, str], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """tls_allow_untrusted connects, and the warning gives the fingerprint to pin; a pin is still checked."""
+        from s7commplus import AsyncClient, Client
+
+        srv, cert_path, _ = tls_server_sync
+        pin = _certificate_sha256_hex(cert_path)
+
+        async def connect_async() -> None:
+            client = AsyncClient()
+            await client.connect("127.0.0.1", port=srv.port, use_tls=True, tls_allow_untrusted=True)
+            try:
+                assert client.peer_certificate_fingerprint() == bytes.fromhex(pin)
+            finally:
+                await client.disconnect()
+
+        client = Client()
+        client.connect("127.0.0.1", port=srv.port, use_tls=True, tls_allow_untrusted=True)
+        try:
+            assert client.peer_certificate_fingerprint() == bytes.fromhex(pin)
+        finally:
+            client.disconnect()
+        asyncio.run(connect_async())
+        warnings = [record.getMessage() for record in caplog.records if "is not checked" in record.getMessage()]
+        assert len(warnings) == 2
+        assert all(pin.replace(":", "").lower() in message for message in warnings)
+
+        caplog.clear()
+        with pytest.raises(S7CertificateError, match="does not match"):
+            client.connect("127.0.0.1", port=srv.port, use_tls=True, tls_allow_untrusted=True, tls_cert_fingerprint="00" * 32)
+        client.connect("127.0.0.1", port=srv.port, use_tls=True, tls_cert_fingerprint=pin)
+        client.disconnect()
+        assert "is not checked" not in caplog.text
 
     def test_sync_connect_rejects_a_wrong_pinned_certificate(self, tls_server_sync: tuple[S7CommPlusServer, str, str]) -> None:
         from s7commplus import Client

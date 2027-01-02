@@ -94,11 +94,11 @@ Installing the package also installs a `s7commplus` command-line tool:
 ```console
 s7commplus browse --host 192.168.1.10
 s7commplus read --host 192.168.1.10 DB1.Motor.Speed
-s7commplus read --host 192.168.1.10 --tls --username operator DB1.Motor.Speed  # prompts for the password
+s7commplus read --host 192.168.1.10 --pin 3f1a...c09e --username operator DB1.Motor.Speed  # prompts for the password
 ```
 
 A PLC with local user management (UMAC) takes a user login:
-`connect(..., use_tls=True, password=..., username="operator")` on both
+`connect(..., use_tls=True, tls_cert_fingerprint=..., password=..., username="operator")` on both
 clients, or `--username`/`S7COMMPLUS_USERNAME` on the command line.
 
 Errors derive from `S7Error`, importable from the package root together

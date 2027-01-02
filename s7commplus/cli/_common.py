@@ -194,7 +194,7 @@ def add_connection_options(parser: argparse.ArgumentParser) -> None:
     group.add_argument(
         "--tls",
         action="store_true",
-        help="use TLS (S7CommPlus V2/V3); implied by --tls-ca, --tls-cert, --tls-key and --pin",
+        help="use TLS (S7CommPlus V2/V3); needs --tls-ca, --pin or --tls-insecure; implied by each of them and by --tls-cert and --tls-key",
     )
     group.add_argument("--tls-ca", type=existing_file, metavar="PEM", help="CA certificate (PEM) that signed the PLC certificate")
     group.add_argument("--tls-cert", type=existing_file, metavar="PEM", help="client certificate (PEM); needs --tls-key")
@@ -206,6 +206,12 @@ def add_connection_options(parser: argparse.ArgumentParser) -> None:
         type=parse_pin,
         metavar="SHA256",
         help="pin the PLC TLS certificate by its SHA-256 fingerprint (hex)",
+    )
+    group.add_argument(
+        "--tls-insecure",
+        action="store_true",
+        help="use TLS and accept any PLC certificate when neither --tls-ca nor --pin is given; "
+        "someone on the network can then pose as the PLC and read the password",
     )
     group.add_argument(
         "--ask-password",
@@ -237,11 +243,13 @@ def check_connection_options(parser: argparse.ArgumentParser, args: argparse.Nam
         parser.error("--password and --ask-password cannot be used together")
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert and --tls-key must be given together")
+    if uses_tls(args) and not (args.tls_ca or args.tls_cert_fingerprint or args.tls_insecure):
+        parser.error("TLS needs --tls-ca or --pin to check the PLC certificate, or --tls-insecure to accept any")
 
 
 def uses_tls(args: argparse.Namespace) -> bool:
     """``--tls`` itself, or any option that only makes sense with TLS."""
-    return bool(args.tls or args.tls_ca or args.tls_cert or args.tls_key or args.tls_cert_fingerprint)
+    return bool(args.tls or args.tls_ca or args.tls_cert or args.tls_key or args.tls_cert_fingerprint or args.tls_insecure)
 
 
 def _prompt_password(option: str) -> Optional[str]:
@@ -283,7 +291,7 @@ def open_client(args: argparse.Namespace) -> Client:
     use_tls = uses_tls(args)
     username = resolve_username(args)
     if username and not use_tls:
-        raise UsageError(f"--username/{USERNAME_ENV} needs TLS: add --tls, --pin or --tls-ca")
+        raise UsageError(f"--username/{USERNAME_ENV} needs TLS: add --pin, --tls-ca or --tls-insecure")
     password = resolve_password(args, username)
     if username and not password:
         raise UsageError(f"--username/{USERNAME_ENV}: a user login needs a password, and none was given")
@@ -296,6 +304,7 @@ def open_client(args: argparse.Namespace) -> Client:
         tls_cert=args.tls_cert,
         tls_key=args.tls_key,
         tls_cert_fingerprint=args.tls_cert_fingerprint,
+        tls_allow_untrusted=args.tls_insecure,
         password=password,
         username=username,
         timeout=args.timeout,

@@ -182,8 +182,8 @@ TLS
 ---
 
 Controllers requiring encrypted S7CommPlus communication must be connected
-with ``use_tls=True``. Provide a CA file in production so the PLC certificate
-is verified. Client certificate and key files can also be supplied when the
+with ``use_tls=True`` and a way to check the PLC's certificate: a CA file, or the
+certificate's fingerprint (see :ref:`certificate-check`). Client certificate and key files can also be supplied when the
 controller configuration requires mutual authentication:
 
 .. code-block:: python
@@ -206,8 +206,15 @@ write the session's TLS secrets briefly to a private temporary file
 legitimation needs, and delete the file when the handshake ends, also when it
 fails.
 
-Certificate pinning
-~~~~~~~~~~~~~~~~~~~
+.. _certificate-check:
+
+Certificate check
+~~~~~~~~~~~~~~~~~
+
+A TLS connection needs ``tls_ca``, ``tls_cert_fingerprint`` or
+``tls_allow_untrusted=True``. Without one of them ``connect()`` raises
+``ValueError`` before anything is sent. Releases up to 0.11.0 accepted any
+certificate instead.
 
 PLC certificates are usually self-signed, so a CA file is often unavailable. Pin
 the exact certificate instead with ``tls_cert_fingerprint`` — the SHA-256
@@ -232,6 +239,18 @@ fingerprint without ``use_tls=True`` is refused with ``ValueError`` before
 anything is sent, so a pinned certificate is never used on a plaintext
 connection. The pin is checked right after the TLS handshake, before the session
 is created or a password is sent.
+
+To read the fingerprint of a PLC, connect once on a network you trust with
+``tls_allow_untrusted=True``, which logs it as a warning, or with the command line,
+which prints it:
+
+.. code-block:: console
+
+   s7commplus state --host 192.168.1.10 --tls-insecure
+
+``tls_allow_untrusted=True`` accepts any certificate when neither ``tls_ca`` nor
+``tls_cert_fingerprint`` is given. The session is then encrypted, but someone on
+the network can pose as the PLC and read the password.
 
 .. _session-role:
 
@@ -274,7 +293,9 @@ Automatic TLS selection
 
 ``use_tls="auto"`` tries TLS first and continues without it only when the TLS
 handshake itself does not complete, which is what a PLC without TLS (V1, or a
-project with TLS switched off) does. It never continues in the clear when:
+project with TLS switched off) does. To allow that, it needs
+``tls_allow_untrusted=True``: a connection that may end up in the clear cannot
+check a certificate. It never continues in the clear when:
 
 - a ``tls_cert_fingerprint``, ``tls_ca`` or client certificate is given, or a
   ``password``: these say the caller expects TLS, so the failed handshake is
@@ -288,10 +309,9 @@ strings than ``"auto"`` are refused with ``ValueError``.
 
 .. warning::
 
-   ``use_tls="auto"`` with none of ``tls_cert_fingerprint``, ``tls_ca``, a
-   client certificate or ``password`` set is **not secure against an active
-   attacker**: anyone on the network path who resets the TLS handshake makes the
-   client continue in plaintext. It protects against passive eavesdropping only.
+   ``use_tls="auto"`` with ``tls_allow_untrusted=True`` is **not secure against an active
+   attacker**: anyone on the network path can pose as the PLC, or reset the TLS
+   handshake to make the client continue in plaintext. It protects against passive eavesdropping only.
    Use ``use_tls=True`` (with ``tls_cert_fingerprint`` or ``tls_ca``) wherever
    that matters.
 
@@ -498,6 +518,9 @@ Troubleshooting
 
 V2 requires TLS
    Reconnect with ``use_tls=True`` and the correct certificates.
+
+TLS needs a way to check the PLC's certificate
+   Give ``tls_ca`` or ``tls_cert_fingerprint``; see :ref:`certificate-check`.
 
 Certificate verification fails
    Check that ``tls_ca`` contains the issuer of the PLC certificate and that

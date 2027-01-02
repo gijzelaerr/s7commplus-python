@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import os
@@ -11,7 +12,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from s7commplus.connection import _parse_certificate_fingerprint, _verify_pinned_certificate
+from s7commplus.async_client import S7CommPlusAsyncClient
+from s7commplus.client import S7CommPlusClient
+from s7commplus.connection import S7CommPlusConnection, _parse_certificate_fingerprint, _verify_pinned_certificate
 from s7commplus.error import S7CertificateError, S7ConnectionError
 
 _FINGERPRINT = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
@@ -150,3 +153,28 @@ async def test_async_pin_check_refuses_a_session_closed_during_the_handshake(mon
     monkeypatch.setattr(client._connection, "_do_tls_handshake", closed_during_handshake)
     with pytest.raises(S7ConnectionError, match="closed during the handshake"):
         await client._connection._activate_tls()
+
+
+# --- TLS needs a way to check the certificate --------------------------------
+
+
+@pytest.mark.parametrize("use_tls", [True, "auto"])
+@pytest.mark.parametrize("options", [{}, {"tls_ca": ""}, {"password": "secret"}, {"tls_cert": "c.pem", "tls_key": "k.pem"}])
+def test_tls_without_a_certificate_check_is_refused(
+    use_tls: Any, options: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused before anything is sent, in both clients and in the connection itself."""
+
+    def no_network(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("nothing may be sent")
+
+    # Not socket.connect itself: asyncio opens a socket pair for its own loop on Windows.
+    monkeypatch.setattr("s7commplus.transport.ISOTCPConnection.connect", no_network)
+    monkeypatch.setattr("asyncio.open_connection", no_network)
+    with pytest.raises(ValueError, match="tls_allow_untrusted=True"):
+        S7CommPlusClient().connect("127.0.0.1", use_tls=use_tls, **options)
+    with pytest.raises(ValueError, match="tls_allow_untrusted=True"):
+        asyncio.run(S7CommPlusAsyncClient().connect("127.0.0.1", use_tls=use_tls, **options))
+    if use_tls is True:
+        with pytest.raises(ValueError, match="tls_allow_untrusted=True"):
+            S7CommPlusConnection("127.0.0.1").connect(use_tls=True, **options)

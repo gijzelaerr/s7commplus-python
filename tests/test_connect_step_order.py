@@ -118,7 +118,7 @@ def _sync_connect(session: str) -> dict[str, Any]:
 
     def run() -> None:
         with patch("s7commplus.client.S7CommPlusConnection", build):
-            Client().connect("127.0.0.1", use_tls=use_tls, password=password or None)
+            Client().connect("127.0.0.1", use_tls=use_tls, tls_allow_untrusted=use_tls, password=password or None)
 
     return _outcome(order, run)
 
@@ -141,7 +141,7 @@ def _async_connect(session: str) -> dict[str, Any]:
 
     async def run() -> None:
         with patch("s7commplus.async_connection.asyncio.open_connection", open_connection):
-            await client.connect("127.0.0.1", use_tls=use_tls, password=password or None)
+            await client.connect("127.0.0.1", use_tls=use_tls, tls_allow_untrusted=use_tls, password=password or None)
 
     return _outcome(order, lambda: asyncio.run(run()))
 

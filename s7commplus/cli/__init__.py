@@ -13,8 +13,9 @@ user management logs in with ``--username NAME`` (or ``S7COMMPLUS_USERNAME``)
 over TLS; given a user name and no password, a command on a terminal prompts
 for it.
 
-``--tls-ca``, ``--tls-cert``, ``--tls-key`` and ``--tls-cert-fingerprint``
-(``--pin``) imply ``--tls``: asking for a certificate check never leaves the
+TLS needs ``--tls-ca`` or ``--tls-cert-fingerprint`` (``--pin``) to check the
+PLC's certificate, or ``--tls-insecure`` to accept any. These, ``--tls-cert``
+and ``--tls-key`` imply ``--tls``: asking for a certificate check never leaves the
 connection in plaintext.
 
 ``-v``/``--verbose`` before the command sends the library's log records to
