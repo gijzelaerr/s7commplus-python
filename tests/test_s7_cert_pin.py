@@ -168,7 +168,9 @@ def test_tls_without_a_certificate_check_is_refused(
     def no_network(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("nothing may be sent")
 
-    monkeypatch.setattr("socket.socket.connect", no_network)
+    # Not socket.connect itself: asyncio opens a socket pair for its own loop on Windows.
+    monkeypatch.setattr("s7commplus.transport.ISOTCPConnection.connect", no_network)
+    monkeypatch.setattr("asyncio.open_connection", no_network)
     with pytest.raises(ValueError, match="tls_allow_untrusted=True"):
         S7CommPlusClient().connect("127.0.0.1", use_tls=use_tls, **options)
     with pytest.raises(ValueError, match="tls_allow_untrusted=True"):
