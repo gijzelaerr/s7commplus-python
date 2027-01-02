@@ -396,7 +396,7 @@ once more on the new session:
 Only these reads are retried: ``db_read``, ``db_read_multi``, ``read_area``,
 ``read_symbolic``, ``read_symbolic_multi``, ``read_tag``, ``read_tags``,
 ``read_value``, ``read_values``, ``browse`` (and through it ``refresh_tag_catalog`` and ``resolve_tag``),
-``get_cpu_state``, ``read_identification``, ``get_station_name``, ``get_network_parameters``, ``get_plc_time``, ``get_cycle_time``, ``get_memory_usage``, ``get_languages``, ``get_text_lists``, ``get_alarm_texts``, ``get_alarm_classes``, ``get_communication_limits``, ``get_program_structure`` and ``take_snapshot``. Other operations, such as ``explore``, ``list_datablocks``,
+``get_cpu_state``, ``read_identification``, ``get_station_name``, ``get_network_parameters``, ``get_plc_time``, ``get_cycle_time``, ``get_memory_usage``, ``get_languages``, ``get_text_lists``, ``get_alarm_texts``, ``get_alarm_classes``, ``get_communication_limits``, ``get_program_structure``, ``get_traces``, ``get_stored_traces`` and ``take_snapshot``. Other operations, such as ``explore``, ``list_datablocks``,
 ``program_objects`` and ``read_alarms``, are not. **Writes are never retried**: when a request is
 lost, it is unknown whether the PLC applied it, so the error reaches the caller.
 

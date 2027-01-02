@@ -507,6 +507,39 @@ tables of the program, each with the folders TIA Portal shows it in, its languag
 
 It is experimental, and tested on the same three CPUs. An S7-1200 lists no tag tables.
 
+Traces and watching a block
+---------------------------
+
+A trace records tags in the PLC when its trigger comes. ``get_traces`` lists the trace jobs in the PLC and
+``get_stored_traces`` the measurements saved on its memory card, those made by TIA Portal too:
+
+.. code-block:: python
+
+    for trace in client.get_traces(with_results=True):
+        print(trace.name, trace.enabled, trace.completed, len(trace.samples))
+
+``create_trace`` installs a trace job, ``set_trace_enabled`` starts it again or stops it, and ``delete_trace`` and
+``delete_stored_trace`` remove one. ``create_block_watch`` has the PLC report the values inside a running block,
+as TIA Portal's block editor shows them online:
+
+.. code-block:: python
+
+    watch = client.create_block_watch("FB10", request, trigger)
+    try:
+        result = client.receive_block_watch_result(watch, timeout=10)
+        print(result.rlo(0), result.executions(0))
+    finally:
+        client.delete_block_watch(watch)
+
+What a job records is in byte strings of an unpublished format, which this library sends and returns as they are.
+Take them from a trace that TIA Portal made, e.g. ``Trace.request``, or from a recording of TIA Portal.
+
+.. warning::
+
+    All of this is experimental. On PLCs (a CPU 1211C FW V4.7, a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN
+    FW V4.1.6) only the read of the trace jobs was tested, and none had any. Creating, enabling and deleting
+    jobs change the PLC and were never run on one.
+
 Cycle time and memory usage
 ---------------------------
 

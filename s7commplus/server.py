@@ -39,11 +39,11 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any, Callable, Optional
 
-from .alarm import AlarmClass, AlarmText
+from .alarm import AlarmClass, AlarmText, _decode_object, _Object
 from .blob_decompressor import compress_blob
 from .codec import (
     decode_header,
@@ -77,6 +77,7 @@ from .protocol import (
     SoftDataType,
 )
 from .program_structure import StructureBlock, encode_program_structure
+from .trace import StoredTrace, Trace, decode_trace, encode_stored_traces, encode_traces
 from .text_library import encode_alarm_texts, encode_text_list_names, encode_text_lists
 from .network import (
     NETWORK_PARAMETERS_ATTRIBUTE,
@@ -223,14 +224,29 @@ class _Subscription:
 
 
 @dataclass
+class _BlockWatch:
+    """A block watch job of one session; the subscription and its reference object are 0 until they are made."""
+
+    job_id: int
+    subscription_id: int = 0
+    reference_id: int = 0
+    enabled: bool = False
+    credit: int = 0
+    sequence: int = 0
+
+
+@dataclass
 class _SessionObjects:
     """The subscription containers and subscriptions of one connection's session."""
 
     containers: set[int] = field(default_factory=set)
     subscriptions: dict[int, _Subscription] = field(default_factory=dict)
+    block_watches: list[_BlockWatch] = field(default_factory=list)
 
     def next_due(self) -> Optional[float]:
         """When the next subscription samples its items (``time.monotonic()``), or None without one."""
+        if any(watch.enabled and watch.credit for watch in self.block_watches):
+            return 0.0
         return min((subscription.next_due for subscription in self.subscriptions.values()), default=None)
 
 
@@ -956,6 +972,13 @@ class S7CommPlusServer:
         self.alarm_texts: dict[int, dict[int, AlarmText]] = copy.deepcopy(_DEFAULT_ALARM_TEXTS)
         #: The alarm classes the program lists.
         self.alarm_classes: tuple[AlarmClass, ...] = (AlarmClass(34, "No Acknowledgement", 0, False),)
+        #: The trace jobs by object id. One that is enabled has recorded :attr:`trace_samples` at once.
+        self.traces: dict[int, Trace] = {}
+        self.trace_samples: bytes = b"\x00\x01\x02\x03"
+        #: The trace measurements on the memory card by object id.
+        self.stored_traces: dict[int, StoredTrace] = {}
+        #: The values a block watch reports, whatever it asked for.
+        self.block_watch_data: bytes = bytes.fromhex("80000001 00000002 00000000")
         self._next_session_id = 1
         self._engineering_sessions: set[int] = set()  # those that asked for ServerSession.Role 1
         # Subscription containers and subscriptions, numbered apart from the sessions.
@@ -1916,6 +1939,10 @@ class S7CommPlusServer:
             response = self._handle_create_object_request(seq_num, request_data, objects)
             rst = False
         elif function_code == FunctionCode.DELETE_OBJECT:
+            if len(request_data) >= 4:
+                deleted = struct.unpack_from(">I", request_data, 0)[0]
+                self.traces.pop(deleted, None)
+                self.stored_traces.pop(deleted, None)
             if objects is not None:
                 self._delete_session_object(request_data, objects)
             response = self._handle_delete_object(seq_num, req_session_id)
@@ -1929,6 +1956,7 @@ class S7CommPlusServer:
         elif function_code == FunctionCode.SET_VARIABLE:
             if objects is not None and self._apply_subscription_credit(request_data, objects):
                 return None, False
+            self._set_job_variable(request_data, objects)
             response = self._handle_set_variable(seq_num, req_session_id, request_data)
             rst = False
         elif function_code == FunctionCode.SET_MULTI_VARIABLES:
@@ -2010,6 +2038,9 @@ class S7CommPlusServer:
         had (subclasses override it, e.g. s7commplus-lean's TLS integration server); the
         container is taken from its reply's second object id.
         """
+        job_reply = self._create_job(seq_num, request_data, objects)
+        if job_reply is not None:
+            return job_reply
         try:
             subscription = _parse_subscription_request(request_data)
         except ValueError as exc:
@@ -2025,6 +2056,82 @@ class S7CommPlusServer:
             if len(object_ids) > 1:
                 objects.containers.add(object_ids[1])
         return response
+
+    def _create_job(self, seq_num: int, request_data: bytes, objects: Optional[_SessionObjects]) -> Optional[bytes]:
+        """Create a trace job, a block watch job or the subscription to one; None for any other CreateObject."""
+        # After the fixed fields an IntegrityId may come, a VLQ that can hold any byte
+        created: Optional[_Object] = None
+        for start in range(11, 17):
+            if request_data[start : start + 1] != bytes([ElementID.START_OF_OBJECT]):
+                continue
+            try:
+                created, _ = _decode_object(request_data, start)
+                break
+            except (ValueError, IndexError, struct.error):
+                continue
+        if created is None:
+            return None
+        parent = struct.unpack_from(">I", request_data, 0)[0]
+        if created.class_id == Ids.TIS_TRACE_JOB_CLASS_RID and parent == Ids.NATIVE_THE_TIS_JOB_CONTAINER_RID:
+            trace = decode_trace(created)
+            now = datetime.datetime.fromtimestamp(self.plc_time_ns // 10**9, datetime.timezone.utc)
+            trace_id = self._allocate_object_id()
+            self.traces[trace_id] = replace(
+                trace, object_id=trace_id, enabled=False, permanent=trace.permanent is not False, created=now
+            )
+            return self._create_object_reply(seq_num, 0, [trace_id])
+        if objects is None:
+            return None
+        if created.class_id == Ids.TIS_WATCH_JOB_CLASS_RID:
+            job = _BlockWatch(self._allocate_object_id())
+            objects.block_watches.append(job)
+            return self._create_object_reply(seq_num, 0, [job.job_id])
+        if created.class_id == Ids.CLASS_SUBSCRIPTION and created.attributes.get(Ids.SUBSCRIPTION_FUNCTION_CLASS_ID) == 1:
+            references = created.attributes.get(Ids.SUBSCRIPTION_REFERENCE_LIST)
+            job_id = references[6] if isinstance(references, list) and len(references) == 21 else 0
+            for watch in objects.block_watches:
+                if watch.job_id == job_id and parent in objects.containers:
+                    watch.subscription_id, watch.reference_id = self._allocate_object_id(), self._allocate_object_id()
+                    return self._create_object_reply(seq_num, 0, [watch.subscription_id, watch.reference_id])
+            return self._create_object_reply(seq_num, _OBJECT_NOT_FOUND, [])
+        return None
+
+    def _set_job_variable(self, request_data: bytes, objects: Optional[_SessionObjects]) -> None:
+        """Take a SetVariable that enables a job, or gives a block watch credit for its next reports."""
+        try:
+            object_id = struct.unpack_from(">I", request_data, 0)[0]
+            _count, consumed = decode_uint32_vlq(request_data, 4)
+            address, address_length = decode_uint32_vlq(request_data, 4 + consumed)
+            value = request_data[4 + consumed + address_length + 2]
+        except (ValueError, IndexError, struct.error):
+            return
+        if address == Ids.TIS_JOB_ENABLED_CONFIGURED and object_id in self.traces:
+            result, samples = (b"\x0c" + bytes(15) + b"\x01\x01\x01", self.trace_samples) if value else (b"", b"")
+            self.traces[object_id] = replace(self.traces[object_id], enabled=bool(value), result=result, samples=samples)
+        for watch in objects.block_watches if objects is not None else ():
+            if address == Ids.TIS_JOB_ENABLED_CONFIGURED and object_id == watch.job_id:
+                watch.enabled = bool(value)
+            elif address == Ids.TIS_SUBSCRIPTION_REF_ADD_CREDIT and object_id == watch.reference_id:
+                watch.credit += value
+
+    def _block_watch_notifications(self, objects: _SessionObjects) -> list[bytes]:
+        """The report of each block watch that has credit for one."""
+        notifications = []
+        for watch in objects.block_watches:
+            if not (watch.enabled and watch.credit):
+                continue
+            watch.credit -= 1
+            watch.sequence += 1
+            records = b""
+            for reference, value in (
+                (9, encode_pvalue_blob(self.block_watch_data)),
+                (10, bytes([0x00, DataType.USINT, watch.credit & 0xFF])),
+                (11, bytes([0x00, DataType.BOOL, 1])),
+            ):
+                records += bytes([_NOTIFICATION_VALUE]) + struct.pack(">I", reference) + value
+            notification = bytes([Opcode.NOTIFICATION]) + struct.pack(">I", watch.subscription_id) + _NOTIFICATION_RESERVED
+            notifications.append(notification + b"\x00" + encode_uint32_vlq(watch.sequence) + b"\x01" + records + bytes(5))
+        return notifications
 
     def _handle_create_object(self, seq_num: int, request_data: bytes) -> bytes:
         """Handle CreateObject -- establish a session, with its subscription container."""
@@ -2240,7 +2347,7 @@ class S7CommPlusServer:
 
     def _due_notifications(self, objects: _SessionObjects, now: float) -> list[bytes]:
         """Sample every subscription that is due and return the notifications to send, in order."""
-        notifications: list[bytes] = []
+        notifications = self._block_watch_notifications(objects)
         for subscription in list(objects.subscriptions.values()):
             if subscription.next_due > now:
                 continue
@@ -2301,6 +2408,9 @@ class S7CommPlusServer:
         if len(request_data) < 4:
             return
         object_id = struct.unpack_from(">I", request_data, 0)[0]
+        objects.block_watches = [
+            watch for watch in objects.block_watches if object_id not in (watch.job_id, watch.subscription_id)
+        ]
         if objects.subscriptions.pop(object_id, None) is not None:
             logger.debug(f"Subscription {object_id:#x} deleted")
         elif object_id in objects.containers:
@@ -2325,9 +2435,9 @@ class S7CommPlusServer:
         type_object = self._type_object(explore_id) if explore_id is not None else None
         if type_object is not None:
             return bytes(response) + encode_uint32_vlq(0) + type_object + bytes(4)
-        text_object = self._text_object(explore_id) if explore_id is not None else None
-        if text_object is not None:
-            return bytes(response) + encode_uint32_vlq(0) + text_object + bytes(4)
+        extra_object = self._extra_object(explore_id) if explore_id is not None else None
+        if extra_object is not None:
+            return bytes(response) + encode_uint32_vlq(0) + extra_object + bytes(4)
         if explore_id is not None and not self._explore_object_exists(explore_id):
             # ReturnValue a real S7-1500 sends for an EXPLORE of an object that does not exist, RID 0 included:
             # error flag (bit 63) set, no error extension (bit 62 clear), error code -12 in the low 16 bits.
@@ -2583,13 +2693,17 @@ class S7CommPlusServer:
         obj += bytes([ElementID.TERMINATING_OBJECT])
         return bytes(obj)
 
-    def _text_object(self, rid: int) -> Optional[bytes]:
-        """The text container, a library of texts or the system diagnostics' names, or None if ``rid`` is none of them."""
+    def _extra_object(self, rid: int) -> Optional[bytes]:
+        """The text container, a library of texts, the system diagnostics' names or the traces, or None if ``rid`` is none of them."""
         language_id = rid & 0xFFFF
         if rid == Ids.NATIVE_THE_TEXT_CONTAINER_RID:
             languages = [language for language in self.text_lists if language]
             value = encode_pvalue_array(DataType.UINT, struct.pack(f">{len(languages)}H", *languages))
             return _object(rid, Ids.TEXT_CONTAINER_CLASS_RID, {Ids.TEXT_CONTAINER_LANGUAGES: value})
+        if rid == Ids.NATIVE_THE_TIS_JOB_CONTAINER_RID:
+            return encode_traces(self.traces.values())
+        if rid == Ids.NATIVE_THE_MEASUREMENT_CONTAINER_RID:
+            return encode_stored_traces(self.stored_traces.values())
         if rid == Ids.SYSTEM_DIAGNOSTICS_RID:
             names = encode_pvalue_blob(encode_text_list_names(self.text_list_names))
             return _object(rid, Ids.SYSTEM_DIAGNOSTICS_CLASS_RID, {Ids.SYSTEM_DIAGNOSTICS_TEXT_LIST_NAMES: names})

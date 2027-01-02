@@ -152,6 +152,7 @@ class _SubscriptionState:
     credit_step: int
     queue_size: int
     cycle_ms: int = 100
+    restorable: bool = True
     notifications: deque[SubscriptionNotification] = field(default_factory=deque)
     callbacks: list[Callable[[SubscriptionNotification], None]] = field(default_factory=list)
     dropped_notifications: int = 0
@@ -185,11 +186,12 @@ class SubscriptionRegistry:
         credit_step: int,
         queue_size: int,
         cycle_ms: int = 100,
+        restorable: bool = True,
     ) -> None:
         if queue_size <= 0:
             raise ValueError("queue_size must be positive")
         references = {item.reference_id or index: item for index, item in enumerate(items, 1)}
-        state = _SubscriptionState(references, change_counter, credit_limit, credit_step, queue_size, cycle_ms)
+        state = _SubscriptionState(references, change_counter, credit_limit, credit_step, queue_size, cycle_ms, restorable)
         self._retired_ids.discard(subscription_id)
         self._states[subscription_id] = state
         retained: deque[SubscriptionNotification] = deque(maxlen=self._orphans.maxlen)
@@ -230,6 +232,7 @@ class SubscriptionRegistry:
                     tuple(state.callbacks),
                 )
                 for subscription_id, state in self._states.items()
+                if state.restorable  # a block watch is not: its job went with the session
             ]
         self._states.clear()
         self._orphans.clear()
