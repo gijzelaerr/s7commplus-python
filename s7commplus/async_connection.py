@@ -16,6 +16,7 @@ import ssl
 import struct
 import time
 from collections import deque
+from collections.abc import Sequence
 from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 from .error import (
@@ -29,7 +30,7 @@ from .error import (
 )
 
 from ._session_core import SessionCore
-from ._session_core import _Incoming, _ReplyWait
+from ._session_core import _Incoming, _PendingRequest, _ReplyWait
 from .codec import (
     SERVER_SESSION_ROLE_SECURED_BIT,
 )
@@ -702,6 +703,54 @@ class S7CommPlusAsyncConnection(SessionCore):
         async with self._lock:
             return await self._send_request_locked(function_code, payload, integrity_tail, reassemble)
 
+    async def send_requests(
+        self, function_code: int, payloads: Sequence[bytes], integrity_tail: int = 4, parallel: int = 1
+    ) -> list[bytes]:
+        """Send requests of one function, up to ``parallel`` of them before the first reply.
+
+        The PLC answers requests in the order it got them. The request lock is
+        held until the last reply, so other requests wait for the whole batch;
+        with ``parallel=1`` each request is an exchange of its own.
+
+        Only for requests that may be lost half-way, so for reads: when one
+        reply fails while others are due, the session is closed.
+
+        Returns:
+            The response payloads, in the order of ``payloads``.
+        """
+        if parallel < 1:
+            raise ValueError("parallel must be at least 1")
+        if parallel == 1 or len(payloads) < 2:
+            return [await self.send_request(function_code, payload, integrity_tail=integrity_tail) for payload in payloads]
+        replies: list[bytes] = []
+        waiting: deque[_PendingRequest] = deque()
+
+        async def receive_oldest() -> None:
+            pending = waiting.popleft()
+            self._replies_due = len(waiting)
+            replies.append(await self._receive_reply(pending, False))
+
+        async with self._lock:
+            try:
+                for payload in payloads:
+                    if len(waiting) == parallel:
+                        await receive_oldest()
+                    waiting.append(await self._send_only_locked(function_code, payload, integrity_tail))
+                while waiting:
+                    await receive_oldest()
+            except Exception:
+                # The replies still due would be taken for those of later requests.
+                if waiting and self._connected:
+                    self._connection_lost("a reply failed while others were due")
+                raise
+            except BaseException:
+                # Cancelled: the next request skips the replies still due as stale ones.
+                self._abandoned_replies += len(waiting)
+                raise
+            finally:
+                self._replies_due = 0
+        return replies
+
     async def _send_request_locked(
         self,
         function_code: int,
@@ -710,6 +759,10 @@ class S7CommPlusAsyncConnection(SessionCore):
         reassemble: bool = False,
     ) -> bytes:
         """:meth:`send_request` for a caller that already holds the request lock."""
+        return await self._receive_reply(await self._send_only_locked(function_code, payload, integrity_tail), reassemble)
+
+    async def _send_only_locked(self, function_code: int, payload: bytes, integrity_tail: int) -> _PendingRequest:
+        """Send a request without waiting for its reply, which `_receive_reply` takes."""
         if self._session_key_refresh_error is not None:
             raise self._session_key_refresh_error
         if not (self._connected or self._transport_connected) or self._writer is None or self._reader is None:
@@ -721,8 +774,11 @@ class S7CommPlusAsyncConnection(SessionCore):
         pending = self._encode_request(function_code, payload, integrity_tail)
         await self._send_cotp_dt(pending.frame)
         self._request_sent(pending)
+        return pending
 
-        reply_timeout = self._reply_timeout(function_code)
+    async def _receive_reply(self, pending: _PendingRequest, reassemble: bool) -> bytes:
+        """Receive the reply to the oldest request still waiting for one and return its payload."""
+        reply_timeout = self._reply_timeout(pending.function_code)
         response_data = await self._receive_bounded(
             self._recv_response_frame(pending.sequence),
             reply_timeout,
@@ -919,6 +975,9 @@ class S7CommPlusAsyncConnection(SessionCore):
 
     async def _recv_cotp_dt(self) -> bytes:
         """Receive an S7CommPlus frame, decrypting from the TLS tunnel when active."""
+        if self._rx_surplus:
+            self._rx_partial = False
+            return self._take_surplus()
         if self._tls_active:
             assert self._ssl_object is not None
             while True:

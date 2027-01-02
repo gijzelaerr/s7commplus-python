@@ -770,6 +770,7 @@ class _ClientMethods:
     _auto_reconnect: bool
     max_items_per_request: int
     max_request_bytes: int
+    max_parallel: int
 
     def _frame_overhead(self) -> int:
         raise NotImplementedError
@@ -833,6 +834,10 @@ class S7CommPlusClient(_ClientMethods):
             TLS record, COTP and TPKT around it are not counted. A larger batch
             is split; an item too large for one request raises ``ValueError``
             before anything is sent.
+        max_parallel: Most requests of one split read that are on their way at
+            once (default 8; ``1`` waits for each reply before the next
+            request, as writes always do). Other requests of this client wait
+            until such a read is done.
     """
 
     def __init__(self) -> None:
@@ -862,6 +867,9 @@ class S7CommPlusClient(_ClientMethods):
         # about 860 bytes, was answered; one with a 1034-byte payload, about 1060
         # bytes, made the PLC drop the connection. Unverified on hardware.
         self.max_request_bytes = 900
+        # Requests of one split read sent before the first reply. S7-1500 hardware
+        # answered 16 at once; 8 is what the other s7commplus ports use.
+        self.max_parallel = 8
         # What the cached catalog was built from, for refresh_caches_if_program_changed:
         # the data-block list, and type-info RID -> VariableTypeStructModificationTime
         # of each data block whose time the PLC reported.
@@ -1485,8 +1493,10 @@ class S7CommPlusClient(_ClientMethods):
             return _build_read_payload(chunk, connection.object_qualifier_version)
 
         results: list[bytes] = []
-        for chunk, payload in self._plan_requests(items, build_read):
-            response = connection.send_request(FunctionCode.GET_MULTI_VARIABLES, payload)
+        requests = self._plan_requests(items, build_read)
+        payloads = [payload for _, payload in requests]
+        responses = connection.send_requests(FunctionCode.GET_MULTI_VARIABLES, payloads, parallel=self.max_parallel)
+        for (chunk, _), response in zip(requests, responses, strict=True):
             results.extend(_db_read_values(response, [size for _, _, size in chunk]))
         return results
 
@@ -1600,8 +1610,10 @@ class S7CommPlusClient(_ClientMethods):
             return _build_multi_symbolic_read_payload(chunk, connection.object_qualifier_version)
 
         results: list[Optional[bytes]] = []
-        for chunk, payload in self._plan_requests(items, build_read):
-            response = connection.send_request(FunctionCode.GET_MULTI_VARIABLES, payload)
+        requests = self._plan_requests(items, build_read)
+        payloads = [payload for _, payload in requests]
+        responses = connection.send_requests(FunctionCode.GET_MULTI_VARIABLES, payloads, parallel=self.max_parallel)
+        for (chunk, _), response in zip(requests, responses, strict=True):
             parsed = _parse_read_response(response, expected_count=len(chunk))
             if len(parsed) != len(chunk):
                 raise S7RequestError(f"Symbolic multi-read failed: PLC returned {len(parsed)} of {len(chunk)} items")

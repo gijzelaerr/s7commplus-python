@@ -480,6 +480,12 @@ class SessionCore:
     _peer_certificate_fingerprint: Optional[bytes]
     _tls_cert_fingerprint: Optional[bytes]
     _server_session_version: Optional[bytes]
+    # Replies of a batch of requests still to come after the one being received.
+    _replies_due: int = 0
+    # The start of the next reply, when one read from the transport held more than a reply.
+    _rx_surplus: bytes = b""
+    # Replies of a batch whose caller was cancelled; they arrive later as stale ones.
+    _abandoned_replies: int = 0
 
     @property
     def legacy_s7_1500(self) -> bool:
@@ -617,9 +623,20 @@ class SessionCore:
         logger.debug("  Response payload (%d bytes): %s", len(resp_payload), _HexDump(resp_payload))
 
         trailer = response_frame[consumed + data_length :]
+        self._keep_surplus(trailer[4:])
         if trailer:
             logger.debug("  Trailer (%d bytes): %s", len(trailer), _HexDump(trailer))
         return resp_payload
+
+    def _keep_surplus(self, rest: bytes) -> None:
+        """Keep what one read returned after a reply, when more replies are due, for the next read."""
+        if rest and self._replies_due:
+            self._rx_surplus = rest
+
+    def _take_surplus(self) -> bytes:
+        """Return and forget what `_keep_surplus` kept (empty if nothing)."""
+        surplus, self._rx_surplus = self._rx_surplus, b""
+        return surplus
 
     def _response_payload(self, function_code: int, payload: bytes) -> bytes:
         """Preserve legacy return values where IntegrityId follows the body."""
@@ -1067,11 +1084,12 @@ class SessionCore:
                     sequence,
                     expected_sequence,
                 )
-                if wait.stale_responses > _MAX_STALE_RESPONSES_PER_REQUEST:
+                if wait.stale_responses > _MAX_STALE_RESPONSES_PER_REQUEST + self._abandoned_replies:
                     raise S7ProtocolError(f"Too many stale S7CommPlus responses while waiting for sequence {expected_sequence}")
                 # Drain (and verify) the rest of a split stale response so its
                 # fragments are not read as the next response.
                 return _Incoming.DRAIN if _response_continues(frame) else _Incoming.SKIP
+            self._abandoned_replies = 0  # replies come in order, so none is still to come
         return _Incoming.REPLY
 
     # --- Password legitimation ---
@@ -1385,6 +1403,7 @@ class SessionCore:
             if buf[0] == 0x72 and buf[1] == expected_version and buf[2] == 0 and buf[3] == 0:
                 del buf[:4]  # consume trailer: last fragment
                 break
+        self._keep_surplus(bytes(buf))
         return bytes(data)
 
     # --- InitSSL and TLS inside COTP ---
@@ -1678,3 +1697,6 @@ class SessionCore:
         self._protection_level = None
         self._notification_frames.clear()
         self._notification_frame_overflows = 0
+        self._replies_due = 0
+        self._rx_surplus = b""
+        self._abandoned_replies = 0

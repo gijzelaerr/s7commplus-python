@@ -23,6 +23,7 @@ from s7commplus.error import S7ConnectionError, S7TimeoutError
 from s7commplus.protocol import Ids, ProtocolVersion
 from s7commplus.server import S7CommPlusServer
 from s7commplus.vlq import encode_uint32_vlq, encode_uint64_vlq
+from tests.conftest import answer_batches_one_by_one
 
 DB1 = b"\x01\x02\x03\x04"
 READS = {
@@ -67,6 +68,7 @@ WRITES = (
     "load_snapshot",
     "reset_to_start_values",
 )
+
 CLIENTS = (S7CommPlusClient, S7CommPlusAsyncClient)
 
 
@@ -89,6 +91,7 @@ def _sync_client(*answers: bytes | Exception) -> Any:
     client._connect_params = {"host": "127.0.0.1", "port": 102}
     client._connection = MagicMock(object_qualifier_version=ProtocolVersion.V2)
     client._connection.send_request.side_effect = list(answers)
+    answer_batches_one_by_one(client._connection)
     client._symbol_catalog = _catalog()
     client.auto_reconnect = True
     client._auto_reconnect_min_interval = 0.0

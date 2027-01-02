@@ -56,7 +56,11 @@ and ``write_tags`` split a large batch over several requests of at most
 ``client.max_items_per_request`` items (default 50; ``0`` sends a batch in one
 request). A CPU 1215C FW V4.2 refuses a read of more than 50 items, whatever its
 size. The requests go out in order and the results come back in item
-order. ``db_read_multi`` returns ``b""`` for an item the PLC could not read,
+order. A split read has up to ``client.max_parallel`` requests (default 8) on
+their way at once, which saves most of the waiting on a slow link; ``1`` waits
+for each reply before the next request, as writes always do. Other requests of
+the same client, from other threads or tasks, wait until such a read is done. If
+a reply fails or times out while others are due, the client closes the session. ``db_read_multi`` returns ``b""`` for an item the PLC could not read,
 including each item of a request the PLC refused as a whole.
 
 They also keep each request frame within ``client.max_request_bytes`` (default

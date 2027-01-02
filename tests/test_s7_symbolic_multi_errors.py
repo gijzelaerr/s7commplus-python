@@ -8,6 +8,7 @@ from s7commplus.async_client import S7CommPlusAsyncClient
 from s7commplus.client import S7CommPlusClient
 from s7commplus.codec import encode_pvalue_blob
 from s7commplus.protocol import ProtocolVersion
+from tests.conftest import answer_batches_one_by_one
 
 
 ITEMS = [(0x8A0E0001, [1, 4]), (0x8A0E0001, [5, 4])]
@@ -37,6 +38,7 @@ async def test_symbolic_multi_preserves_item_order_and_errors(
         sync = S7CommPlusClient()
         sync._connection = MagicMock(protocol_version=ProtocolVersion.V2)
         sync._connection.send_request.return_value = response
+        answer_batches_one_by_one(sync._connection)
         assert sync.read_symbolic_multi(ITEMS) == expected
         sync._connection.send_request.assert_called_once()
 
@@ -62,4 +64,5 @@ async def test_symbolic_multi_rejects_incomplete_or_invalid_replies(async_client
             sync = S7CommPlusClient()
             sync._connection = MagicMock(protocol_version=ProtocolVersion.V2)
             sync._connection.send_request.return_value = response
+            answer_batches_one_by_one(sync._connection)
             sync.read_symbolic_multi(ITEMS)

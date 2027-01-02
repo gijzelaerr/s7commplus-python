@@ -22,6 +22,7 @@ from s7commplus.server import S7CommPlusServer
 from s7commplus.subscription import SubscriptionItem
 from s7commplus.typeinfo import Softdatatype
 from s7commplus.vlq import decode_uint32_vlq, encode_uint32_vlq, encode_uint64_vlq
+from tests.conftest import answer_batches_one_by_one
 from tests.test_s7_tls import _generate_self_signed_cert
 
 REFUSED = 0x8104  # any non-zero return value refuses a request as a whole
@@ -73,6 +74,7 @@ class _Client:
             sync_client = S7CommPlusClient()
             connection = MagicMock(object_qualifier_version=0, _with_integrity_id=True, _session_key=None)
             connection.send_request.side_effect = side_effect
+            answer_batches_one_by_one(connection)
             sync_client._connection = connection
             self.client, self.send = sync_client, connection.send_request
         else:
@@ -83,6 +85,7 @@ class _Client:
             self.client, self.send = async_client, async_client._connection.send_request
         self.client.max_items_per_request = max_items
         self.client.max_request_bytes = max_request_bytes
+        self.client.max_parallel = 1  # one send_request per answer; tests/test_parallel_reads.py covers more
 
     async def call(self, method: str, *args: Any) -> Any:
         result = getattr(self.client, method)(*args)
