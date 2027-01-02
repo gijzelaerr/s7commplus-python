@@ -115,7 +115,8 @@ def _folders(target: Optional[ET.Element]) -> Iterator[tuple[str, tuple[str, ...
     """Each online id in the folders with the path of its folder."""
     for unit in target.iterfind("GroupStructureV2/Unit") if target is not None else ():
         unit_name = unit.get("Name", "")
-        pending = [(group, (unit_name,) if unit_name else ()) for section in unit for group in section.iterfind("Group")]
+        top: tuple[str, ...] = (unit_name,) if unit_name else ()
+        pending = [(group, top) for section in unit for group in section.iterfind("Group")]
         while pending:
             group, parent = pending.pop()
             path = (*parent, group.get("Name", ""))
