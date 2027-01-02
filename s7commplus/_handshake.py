@@ -14,7 +14,7 @@ from typing import Callable, Optional
 
 from .codec import decode_header, encode_header, encode_object_qualifier
 from .error import S7AuthenticationError, S7ConnectionError
-from .legitimation import iter_struct_elements
+from .legitimation import SESSION_VERSION_SYSTEM_OMS_ID, iter_struct_elements
 from .protocol import (
     DataType,
     ErrorSource,
@@ -157,6 +157,42 @@ def _patch_plcsim_server_session_version(struct_bytes: bytes) -> bytes:
         cursor = element.end
     out += struct_bytes[cursor:]
     return bytes(out)
+
+
+# The SystemOMS version (ServerSessionVersion element 315) the PLC reports
+# gates which post-auth legitimation it expects. Newer firmware reports a high
+# value and then rejects the V1 SessionKey legitimation blob this client writes,
+# demanding the AES "new" exchange that is otherwise only reachable over TLS.
+# Echoing a legacy SystemOMS in the session-setup keeps the controller in the
+# legacy regime, under which the V1 blob is accepted and the protection level
+# drops to full access. Reported (with this value and the reject/accept flip
+# isolated to element 315) against a CPU 1214C FW V4.7; see issue #353.
+LEGACY_SYSTEM_OMS = 704  # 0x2C0
+
+
+def _downgrade_system_oms_in_session_version(struct_bytes: bytes, value: int = LEGACY_SYSTEM_OMS) -> bytes:
+    """Rewrite ServerSessionVersion element 315 (SystemOMS) down to ``value``.
+
+    The struct is walked at element boundaries (`iter_struct_elements`), so only
+    a real scalar UDINT element 315 is rewritten — never lookalike bytes inside
+    another element's value — and the bytes after it (the PAOM string and the
+    later version elements) are copied verbatim.
+
+    Returns the input unchanged when element 315 is absent, is not a scalar
+    UDINT, or already carries a value at or below ``value`` (so firmware that
+    already reports a legacy SystemOMS, and the older-tool value itself, are
+    left untouched).
+    """
+    for element in iter_struct_elements(struct_bytes):
+        if element.key != SESSION_VERSION_SYSTEM_OMS_ID:
+            continue
+        if element.flags & 0x10 or element.datatype != DataType.UDINT:
+            return struct_bytes
+        current, _ = decode_uint32_vlq(struct_bytes, element.value_start)
+        if current <= value:
+            return struct_bytes
+        return struct_bytes[: element.value_start] + encode_uint32_vlq(value) + struct_bytes[element.end :]
+    return struct_bytes
 
 
 def _generate_session_key_blob(

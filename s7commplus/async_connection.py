@@ -330,7 +330,7 @@ class S7CommPlusAsyncConnection(SessionCore):
                     "PLC did not provide a usable ServerSessionVersion attribute; S7CommPlus session setup cannot continue"
                 )
             try:
-                self._session_setup_ok = await self._setup_session()
+                self._session_setup_ok = await self._setup_session(p["password"])
             except SessionKeyAuthenticationDependencyError:
                 raise
             except Exception as exc:
@@ -861,13 +861,13 @@ class S7CommPlusAsyncConnection(SessionCore):
         await self._send_cotp_dt(pending.frame)
         self._apply_create_object_reply(await self._recv_cotp_dt())
 
-    async def _setup_session(self) -> bool:
+    async def _setup_session(self, password: str = "") -> bool:
         """Echo ServerSessionVersion back to the PLC via SetMultiVariables.
 
         On V1-initial PLCs this also carries the SecurityKey blob, in the same
         V2-framed request the synchronous connection sends.
         """
-        setup = self._encode_session_setup()
+        setup = self._encode_session_setup(password)
         if setup is None:
             return False
         pending, auth_result = setup

@@ -43,6 +43,7 @@ from ._handshake import (
     _create_object_without_session_message,
     _refused_session_message,
     _log_create_object_return_value,
+    _downgrade_system_oms_in_session_version,
     _patch_plcsim_server_session_version,
     _session_setup_accepted,
 )
@@ -908,7 +909,7 @@ class SessionCore:
         """Encode the SecurityKey struct for this connection's public key and family."""
         return _encode_security_key_struct(self._v1_session_key_public_key, self._v1_session_key_family, blob, session_key)
 
-    def _encode_session_setup(self) -> Optional[tuple[_PendingRequest, Optional[tuple[bytes, bytes]]]]:
+    def _encode_session_setup(self, password: str = "") -> Optional[tuple[_PendingRequest, Optional[tuple[bytes, bytes]]]]:
         """Frame the SetMultiVariables that echoes ServerSessionVersion back to the PLC.
 
         Always uses V2 framing, transport flags 0x34, and no IntegrityId.
@@ -917,6 +918,11 @@ class SessionCore:
         blob at address 1830, carrying a seed encrypted with an ECDH against
         the PLC's public key and the challenge encrypted under keys derived
         from that seed (see ``v1_session_key.real_plc.authenticator``).
+
+        When ``password`` is set and this is a non-TLS SessionKey session, the
+        echoed SystemOMS version is lowered so the PLC keeps to the legacy
+        legitimation the V1 blob answers (see
+        ``_downgrade_system_oms_in_session_version``).
 
         Returns:
             The request and the ``(blob, session_key)`` it carries, if any;
@@ -933,6 +939,11 @@ class SessionCore:
             # PLCSIM needs the real-PLC 315-318 values for the post-auth
             # legitimation to be accepted (see the helper).
             server_session_version = _patch_plcsim_server_session_version(server_session_version)
+        elif security_key is not None and password and not self._tls_active:
+            # Real-PLC non-TLS SessionKey session that will legitimate with a
+            # password: echo a legacy SystemOMS so the PLC accepts the V1
+            # legitimation blob instead of demanding the TLS-only AES exchange.
+            server_session_version = _downgrade_system_oms_in_session_version(server_session_version)
 
         seq_num = self._next_sequence_number()
         frame = _build_session_setup_frame(

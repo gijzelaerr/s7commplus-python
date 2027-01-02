@@ -1241,7 +1241,7 @@ class S7CommPlusConnection(SessionCore):
         Returns:
             True if session setup succeeded (return_value == 0).
         """
-        setup = self._encode_session_setup()
+        setup = self._encode_session_setup(self._connect_password)
         if setup is None:
             return False
         pending, auth_result = setup
