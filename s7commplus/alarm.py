@@ -5,17 +5,32 @@ from __future__ import annotations
 import re
 import struct
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .codec import decode_blob_element, decode_header, encode_object_qualifier, parse_or_raise_for_return_value
 from .protocol import DataType, ElementID, Ids, Opcode, ProtocolVersion
 from .vlq import decode_int32_vlq, decode_int64_vlq, decode_uint32_vlq, decode_uint64_vlq, encode_uint32_vlq
 
+if TYPE_CHECKING:
+    from .text_library import TextLists
+
 _ALARM_SUBSCRIPTION_RELATION_ID = 0x7FFFC001
 _ALARM_REFERENCE_RELATION_ID = 0x51010001
-_ASSOCIATED_VALUE_TOKEN = re.compile(r"@(\d{1,9})(%[^@]+)@", re.ASCII)
+#: The LCID of texts that hold for every language (Windows' LOCALE_INVARIANT).
+_INVARIANT_LANGUAGE = 127
+_ASSOCIATED_VALUE_TOKEN = re.compile(r"@(\d{1,9})([BCDIORTWXY]?)(%[^@]+)@", re.ASCII)
+#: The bytes of each element type a token can name, as in ``@5W%d@``.
+_ELEMENT_SIZES = {"B": 1, "C": 1, "Y": 1, "W": 2, "I": 2, "D": 4, "X": 4, "R": 4, "O": 8}
+_TEXT_LIST = re.compile(r"%\d*t#(.+)", re.ASCII | re.DOTALL)
+_TEXT_LIST_NUMBER = re.compile(r"(\d{1,9})([BCDIWXYK]?)", re.ASCII)
+_HEX_OR_BINARY = re.compile(r"%(\d{0,3})([xXb])", re.ASCII)
+_CONVERSION = re.compile(r"%[-+ #0]*\d*(?:\.\d*)?[hlL]?([a-zA-Z])", re.ASCII)
+#: How deep texts of text lists may use other text lists, and how many texts one alarm text may look up.
+_MAX_TEXT_LIST_DEPTH = 8
+_MAX_TEXT_LIST_LOOKUPS = 1000
 #: A conversion with a width or precision of four digits or more: no alarm text has one, and a huge one
 #: would make a string of that size.
 _HUGE_CONVERSION = re.compile(r"%[^%a-zA-Z]*\d{4}", re.ASCII)
@@ -80,6 +95,61 @@ class AlarmText:
 
 
 @dataclass(frozen=True)
+class AlarmHmiInfo:
+    """What an alarm tells a display, decoded from `Alarm.hmi_info`.
+
+    The fields after ``priority`` are None when the PLC sends an older layout without them.
+
+    Attributes:
+        syntax_id: The layout: 256 up to the priority, 258 and more with every field.
+        version: The version of the alarm.
+        client_alarm_id: The number TIA Portal gives the alarm.
+        priority: The priority of the alarm.
+        alarm_class: The id of its class (see `AlarmClass`), e.g. 34 for "No Acknowledgement".
+        producer: The kind of producer, e.g. 5 for a motion control alarm.
+        group_id: Its acknowledgement group.
+        flags: Flags of unknown meaning.
+    """
+
+    syntax_id: int
+    version: int
+    client_alarm_id: int
+    priority: int
+    alarm_class: int | None = None
+    producer: int | None = None
+    group_id: int | None = None
+    flags: int | None = None
+
+
+@dataclass(frozen=True)
+class AlarmClass:
+    """An alarm class of the TIA project.
+
+    Attributes:
+        id: The id alarms use for it (`AlarmHmiInfo.alarm_class`).
+        name: Its name.
+        priority: Its priority; None when the PLC does not say.
+        acknowledge: Whether its alarms must be acknowledged; None when the PLC does not say.
+        display_names: Its display name in each language, by LCID.
+        short_names: Its short name in each language, by LCID.
+    """
+
+    id: int
+    name: str
+    priority: int | None = None
+    acknowledge: bool | None = None
+    display_names: dict[int, str] = field(default_factory=dict)
+    short_names: dict[int, str] = field(default_factory=dict)
+
+
+#: The classes every TIA project has. A PLC lists only the classes its blocks use.
+STANDARD_ALARM_CLASSES = (
+    AlarmClass(33, "Acknowledgement", 0, True),
+    AlarmClass(34, "No Acknowledgement", 0, False),
+)
+
+
+@dataclass(frozen=True)
 class Alarm:
     """Current state of a PLC alarm."""
 
@@ -95,6 +165,11 @@ class Alarm:
     hmi_info: bytes = b""
     associated_values: tuple[bytes, ...] = ()
     texts: dict[int, AlarmText] = field(default_factory=dict)
+
+    @property
+    def hmi(self) -> AlarmHmiInfo | None:
+        """The priority, alarm class and producer in ``hmi_info``; None when it has another layout."""
+        return parse_hmi_info(self.hmi_info)
 
 
 @dataclass(frozen=True)
@@ -379,6 +454,22 @@ def _decode_objects(data: bytes, offset: int) -> tuple[list[_Object], int]:
     return objects, offset
 
 
+def explored_object(response: bytes, relation_id: int) -> _Object:
+    """The object ``relation_id`` in an EXPLORE reply, with its attributes and the objects in it.
+
+    Raises:
+        ValueError: If the reply holds no such object, or is truncated or malformed.
+    """
+    # The IntegrityId before the objects can hold any byte, so look for the start of the object with its RID
+    start = response.find(bytes([ElementID.START_OF_OBJECT]) + struct.pack(">I", relation_id))
+    if start < 0:
+        raise ValueError(f"EXPLORE reply holds no object 0x{relation_id:08X}")
+    try:
+        return _decode_object(response, start)[0]
+    except (struct.error, IndexError, RecursionError) as exc:
+        raise ValueError(f"EXPLORE reply is truncated or malformed: {exc}") from exc
+
+
 def _decode_associated_value(blob: _Blob) -> object | None:
     """Decode an alarm SD value using its Softdatatype root ID."""
     root_id, value = blob.root_id, blob.value
@@ -416,24 +507,141 @@ def _decode_associated_value(blob: _Blob) -> object | None:
     return None
 
 
-def _interpolate_associated_values(text: str, values: Sequence[_Blob]) -> str:
-    def replace(match: re.Match[str]) -> str:
-        index = int(match.group(1))
-        if index >= len(values):
-            return match.group(0)
-        value = _decode_associated_value(values[index])
-        if value is None or _HUGE_CONVERSION.search(match.group(2)):
-            return match.group(0)
-        try:
-            return match.group(2) % value
-        except (TypeError, ValueError, OverflowError):  # OverflowError: an infinite REAL as %d, %c of a large number
-            return match.group(0)
+def parse_hmi_info(data: bytes) -> AlarmHmiInfo | None:
+    """Decode the HmiInfo of an alarm (attribute 7813); None when it is cut short or has an unknown layout.
 
-    return _ASSOCIATED_VALUE_TOKEN.sub(replace, text)
+    Source: the field list of dotnetprojects/S7CommPlusDriver, ``Alarming``. The alarm descriptions a CPU 1511-1 PN FW V2.9.9
+    and a CPU 1512SP F-1 PN FW V4.1.6 hold (attribute 7859) end with the same fields, and their class and producer are the
+    ones in the XML of the same alarms. No lab CPU had an active alarm to compare with.
+    """
+    if len(data) < 9:
+        return None
+    syntax_id, version, client_alarm_id, priority = struct.unpack_from(">HHIB", data)
+    if syntax_id < 256:
+        return None
+    if syntax_id < 258:
+        return AlarmHmiInfo(syntax_id, version, client_alarm_id, priority)
+    if len(data) < 17:
+        return None
+    return AlarmHmiInfo(syntax_id, version, client_alarm_id, priority, *struct.unpack_from(">HBBB", data, 12))
+
+
+class _AssociatedValues:
+    """The associated values of an alarm as the tokens in its texts name them.
+
+    An alarm of a Program_Alarm has one typed value per number, as in ``@1%d@``. A system diagnostics alarm has one block of
+    bytes instead: untyped BLOBs, of which the second holds them, and ``@3W%d@`` is its third word.
+    """
+
+    def __init__(self, values: Sequence[_Blob]) -> None:
+        self._values = values
+        untyped = len(values) > 1 and not any(value.root_id for value in values)
+        self._packed = values[1].value if untyped else None
+
+    def get(self, index: int, element: str) -> Any:
+        """Value ``index``: bytes for an integer or an element of the packed values, else a float, a string or None."""
+        size = _ELEMENT_SIZES.get(element)
+        if self._packed is not None:
+            raw = self._packed[(index - 1) * size : index * size] if size and index > 0 else b""
+            return raw if size and len(raw) == size else None
+        value = _decode_associated_value(self._values[index]) if index < len(self._values) else None
+        if size is None or not isinstance(value, int):
+            return value
+        return (int(value) % (1 << 8 * size)).to_bytes(size, "big")
+
+
+def _unsigned(value: Any, root_size: int) -> int | None:
+    """An integer value as the unsigned number of its bytes; None for a value that is no integer."""
+    if isinstance(value, bytes):
+        return int.from_bytes(value, "big")
+    if not isinstance(value, int):
+        return None
+    return value if value >= 0 else value + (1 << 8 * root_size)
+
+
+def _show(value: Any, element: str, conversion: str, root_size: int) -> str | None:
+    """``value`` as the conversion of a token shows it, or None when it cannot."""
+    if _HUGE_CONVERSION.search(conversion):
+        return None
+    hex_or_binary = _HEX_OR_BINARY.fullmatch(conversion)
+    kind = _CONVERSION.search(conversion)
+    if kind is None:
+        return None
+    if kind.group(1) in "xXbuo" and not isinstance(value, (str, float)):
+        value = _unsigned(value, root_size)
+        if hex_or_binary is not None:  # padded with zeros: system diagnostics texts show a MAC address as @35Y%2X@-@36Y%2X@
+            width, base = hex_or_binary.groups()
+            return format(value, base).zfill(int(width or 0))
+    elif isinstance(value, bytes):
+        if kind.group(1) in "eEfFgG":
+            if element not in "RXDO":
+                return None
+            value = struct.unpack(">d" if element == "O" else ">f", value)[0]
+        elif kind.group(1) == "s":
+            value = "".join(c if c.isprintable() else " " for c in value.decode("latin-1")).strip()
+        else:
+            value = int.from_bytes(value, "big", signed=kind.group(1) in "di")
+    try:
+        shown: str = conversion % value
+        return shown
+    except (TypeError, ValueError, OverflowError):  # OverflowError: an infinite REAL as %d, %c of a large number
+        return None
+
+
+def _root_size(values: Sequence[_Blob], index: int) -> int:
+    return len(values[index].value) if index < len(values) else 0
+
+
+def _interpolate_associated_values(
+    text: str, values: Sequence[_Blob], text_lists: TextLists | None = None, language_id: int = 0
+) -> str:
+    """``text`` with its tokens replaced by the associated values they name.
+
+    A token is ``@``, the number of a value, an optional element type, a conversion and ``@``: ``@1%5.2f@`` or ``@3W%d@``.
+    The conversion is that of C's printf, or ``%t#`` and a text list, whose text for the value is filled in and may hold
+    tokens itself: ``@1%t#280K@`` uses list 280, ``@1W%t#7W@`` the list whose number is in word 7, ``@1%t#Name@`` a named one.
+    Those of the system diagnostics texts are read that way because word 7 then decides between the lists of CPU states,
+    channels and channel errors, which give the same value different texts. A token that cannot be filled in stays as it is.
+    """
+    source = _AssociatedValues(values)
+    lookups = 0
+
+    def listed(index: int, element: str, name: str, depth: int) -> str | None:
+        nonlocal lookups
+        value = _unsigned(source.get(index, element), _root_size(values, index))
+        if text_lists is None or value is None or depth >= _MAX_TEXT_LIST_DEPTH or lookups >= _MAX_TEXT_LIST_LOOKUPS:
+            return None
+        text_list: int | str | None = name
+        number = _TEXT_LIST_NUMBER.fullmatch(name)
+        if number is not None:
+            text_list = int(number.group(1))
+            if number.group(2) not in ("", "K"):
+                text_list = _unsigned(source.get(text_list, number.group(2)), _root_size(values, text_list))
+        found = None if text_list is None else text_lists.find(text_list, value, language_id)
+        lookups += 1
+        return None if found is None else fill(found, depth + 1)
+
+    def fill(template: str, depth: int) -> str:
+        def token(match: re.Match[str]) -> str:
+            index, element, conversion = int(match.group(1)), match.group(2), match.group(3)
+            text_list = _TEXT_LIST.fullmatch(conversion)
+            if text_list is not None:
+                shown = listed(index, element, text_list.group(1), depth)
+            else:
+                value = source.get(index, element)
+                shown = None if value is None else _show(value, element, conversion, _root_size(values, index))
+            return match.group(0) if shown is None else shown
+
+        return _ASSOCIATED_VALUE_TOKEN.sub(token, template)
+
+    return fill(text, 0)
 
 
 def _alarm_texts(
-    value: Any, language_ids: set[LanguageId | int] | None, associated_values: Sequence[_Blob]
+    value: Any,
+    language_ids: set[LanguageId | int] | None,
+    associated_values: Sequence[_Blob],
+    text_lists: TextLists | None = None,
 ) -> dict[int, AlarmText]:
     grouped: dict[int, dict[int, str]] = {}
     if not isinstance(value, dict):
@@ -441,19 +649,26 @@ def _alarm_texts(
     for key, blob in value.items():
         if not isinstance(key, int) or not isinstance(blob, _Blob):
             continue
-        language_id, text_id = key >> 16, key & 0xFFFF
+        grouped.setdefault(key >> 16, {})[key & 0xFFFF] = blob.value.decode("utf-8", errors="replace")
+    template = grouped.get(_INVARIANT_LANGUAGE)
+    if template is not None and text_lists is not None:
+        # texts for every language, which only text lists translate
+        for language_id in text_lists.languages:
+            grouped.setdefault(language_id, template)
+    result = {}
+    for language_id, templates in grouped.items():
         if language_ids is not None and language_id not in language_ids:
             continue
-        text = blob.value.decode("utf-8", errors="replace")
-        grouped.setdefault(language_id, {})[text_id] = _interpolate_associated_values(text, associated_values)
-    result = {}
-    for language_id, texts in grouped.items():
+        texts = {
+            text_id: _interpolate_associated_values(text, associated_values, text_lists, language_id)
+            for text_id, text in templates.items()
+        }
         additional = tuple(texts.get(i, "") for i in range(3, 12))
         result[language_id] = AlarmText(language_id, texts.get(1, ""), texts.get(2, ""), additional)
     return result
 
 
-def _alarm_from_object(obj: _Object, language_ids: set[LanguageId | int] | None) -> Alarm:
+def _alarm_from_object(obj: _Object, language_ids: set[LanguageId | int] | None, text_lists: TextLists | None = None) -> Alarm:
     attrs = obj.attributes
     state_id = Ids.ALARM_DAI_COMING if Ids.ALARM_DAI_COMING in attrs else Ids.ALARM_DAI_GOING
     state_value = attrs.get(state_id)
@@ -482,24 +697,30 @@ def _alarm_from_object(obj: _Object, language_ids: set[LanguageId | int] | None)
         acknowledge_timestamp=acknowledge_timestamp,
         hmi_info=hmi.value if isinstance(hmi, _Blob) else b"",
         associated_values=tuple(blob.value for blob in associated_blobs),
-        texts=_alarm_texts(attrs.get(Ids.ALARM_DAI_TEXTS), language_ids, associated_blobs),
+        texts=_alarm_texts(attrs.get(Ids.ALARM_DAI_TEXTS), language_ids, associated_blobs, text_lists),
     )
 
 
-def parse_alarm_explore_response(response: bytes, language_ids: Sequence[LanguageId | int] | None = None) -> list[Alarm]:
+def parse_alarm_explore_response(
+    response: bytes, language_ids: Sequence[LanguageId | int] | None = None, text_lists: TextLists | None = None
+) -> list[Alarm]:
     """Parse the payload returned by an alarm-subsystem EXPLORE request.
+
+    With ``text_lists`` the texts are filled in from the PLC's text lists too.
 
     Raises:
         S7ReturnValueError: If the ReturnValue is non-zero.
         ValueError: If the response is truncated or malformed.
     """
     try:
-        return _parse_alarm_explore_response(response, language_ids)
+        return _parse_alarm_explore_response(response, language_ids, text_lists)
     except (struct.error, IndexError) as exc:
         raise ValueError(f"Alarm browse response is truncated or malformed: {exc}") from exc
 
 
-def _parse_alarm_explore_response(response: bytes, language_ids: Sequence[LanguageId | int] | None) -> list[Alarm]:
+def _parse_alarm_explore_response(
+    response: bytes, language_ids: Sequence[LanguageId | int] | None, text_lists: TextLists | None
+) -> list[Alarm]:
     offset = parse_or_raise_for_return_value(response, "Alarm browse")
     if offset + 4 > len(response):
         raise ValueError("Alarm browse response is truncated")
@@ -509,22 +730,28 @@ def _parse_alarm_explore_response(response: bytes, language_ids: Sequence[Langua
         _, offset = _read_vlq32(response, offset)
     objects, _ = _decode_objects(response, offset)
     wanted = set(language_ids) if language_ids is not None else None
-    return [_alarm_from_object(obj, wanted) for obj in objects if obj.class_id == Ids.ALARM_DAI_CLASS_RID]
+    return [_alarm_from_object(obj, wanted, text_lists) for obj in objects if obj.class_id == Ids.ALARM_DAI_CLASS_RID]
 
 
-def parse_alarm_notification(frame: bytes, language_ids: Sequence[LanguageId | int] | None = None) -> AlarmNotification:
+def parse_alarm_notification(
+    frame: bytes, language_ids: Sequence[LanguageId | int] | None = None, text_lists: TextLists | None = None
+) -> AlarmNotification:
     """Parse one complete S7CommPlus notification frame.
+
+    With ``text_lists`` the texts are filled in from the PLC's text lists too.
 
     Raises:
         ValueError: If the frame is not a notification, or is truncated or malformed.
     """
     try:
-        return _parse_alarm_notification(frame, language_ids)
+        return _parse_alarm_notification(frame, language_ids, text_lists)
     except (struct.error, IndexError) as exc:
         raise ValueError(f"Alarm notification is truncated or malformed: {exc}") from exc
 
 
-def _parse_alarm_notification(frame: bytes, language_ids: Sequence[LanguageId | int] | None) -> AlarmNotification:
+def _parse_alarm_notification(
+    frame: bytes, language_ids: Sequence[LanguageId | int] | None, text_lists: TextLists | None
+) -> AlarmNotification:
     if len(frame) < 5 or frame[0] != 0x72:
         raise ValueError("Invalid S7CommPlus notification frame")
     version, data_length, consumed = decode_header(frame)
@@ -571,7 +798,58 @@ def _parse_alarm_notification(frame: bytes, language_ids: Sequence[LanguageId | 
         offset += 1
         objects, _ = _decode_objects(data, offset)
         wanted = set(language_ids) if language_ids is not None else None
-        alarms = [_alarm_from_object(obj, wanted) for obj in objects if obj.class_id == Ids.ALARM_DAI_CLASS_RID]
+        alarms = [_alarm_from_object(obj, wanted, text_lists) for obj in objects if obj.class_id == Ids.ALARM_DAI_CLASS_RID]
         if subscription_id == 0:
             subscription_id = alarm_subscription_id
     return AlarmNotification(subscription_id, credit_tick, sequence_number, change_counter, timestamp, tuple(alarms))
+
+
+def parse_alarm_classes(response: bytes) -> tuple[AlarmClass, ...]:
+    """The alarm classes, by id, from an EXPLORE reply of the program for ``Ids.BLOCK_ALARM_DESCRIPTION``.
+
+    Each block that raises alarms carries attribute 7853, a sparse array of XML documents. One of them is an AlarmClassList
+    with the classes the block uses; the others describe its alarms. Seen on a CPU 1511-1 PN FW V2.9.9 and a CPU 1512SP F-1 PN
+    FW V4.1.6, which list class 34 only. The classes in `STANDARD_ALARM_CLASSES` are added when no block lists them.
+
+    Raises:
+        ValueError: If the reply is truncated or malformed.
+    """
+    classes = {alarm_class.id: alarm_class for alarm_class in STANDARD_ALARM_CLASSES}
+    pending = [explored_object(response, Ids.NATIVE_THE_PLC_PROGRAM_RID)]
+    while pending:
+        obj = pending.pop()
+        pending.extend(reversed(obj.children))
+        documents = obj.attributes.get(Ids.BLOCK_ALARM_DESCRIPTION)
+        for document in documents.values() if isinstance(documents, dict) else ():
+            if not isinstance(document, _Blob) or b"<AlarmClassList" not in document.value:
+                continue
+            try:
+                root = ET.fromstring(document.value)
+            except ET.ParseError as exc:
+                raise ValueError(f"The alarm classes of block 0x{obj.relation_id:08X} are not XML: {exc}") from exc
+            for element in root.iterfind("AlarmClass"):
+                alarm_class = _alarm_class(element)
+                known = classes.get(alarm_class.id)
+                if known is not None:
+                    alarm_class = replace(
+                        alarm_class,
+                        display_names=known.display_names | alarm_class.display_names,
+                        short_names=known.short_names | alarm_class.short_names,
+                    )
+                classes[alarm_class.id] = alarm_class
+    return tuple(classes[number] for number in sorted(classes))
+
+
+def _alarm_class(element: ET.Element) -> AlarmClass:
+    def texts(tag: str) -> dict[int, str]:
+        return {int(text.get("LCID", "0")): text.text or "" for text in element.iterfind(tag)}
+
+    priority, acknowledge = element.get("Prio"), element.get("Ack")
+    return AlarmClass(
+        int(element.get("Id", "")),
+        element.get("Name", ""),
+        None if priority is None else int(priority),
+        None if acknowledge is None else acknowledge.lower() in ("true", "1"),
+        texts("DisplayName"),
+        texts("ShortName"),
+    )

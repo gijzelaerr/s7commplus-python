@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Collection, Coroutine, Iterable, Mapp
 from typing import Any, Awaitable, Callable, Concatenate, Literal, Optional, ParamSpec, TypeVar
 
 from .devices import DeviceInfo
+from .cpu_limits import LIMIT_VARIABLES, CommunicationLimits, limits_from_values, limits_read_payload
 from .cpu_usage import (
     CYCLE_TIME_VARIABLES,
     MEMORY_CARD_VARIABLES,
@@ -38,6 +39,7 @@ from .error import (
     S7NotConnectedError,
     S7ProtocolError,
     S7RequestError,
+    S7ReturnValueError,
     S7TimeoutError,
     S7TlsHandshakeError,
 )
@@ -46,6 +48,16 @@ from . import typeinfo
 from .vlq import decode_uint64_vlq
 from .async_connection import S7CommPlusAsyncConnection
 from .blob_decompressor import find_and_decompress
+from .program_structure import ProgramStructure, parse_program_structure
+from .text_library import (
+    PRODIAG_TEXT_LISTS,
+    TextList,
+    TextLists,
+    parse_alarm_texts,
+    parse_languages,
+    parse_text_list_names,
+    parse_text_lists,
+)
 from .network import (
     NETWORK_PARAMETERS_ATTRIBUTE,
     NETWORK_PARAMETERS_RID,
@@ -160,11 +172,14 @@ from .subscription import (
 )
 from .alarm import (
     Alarm,
+    AlarmClass,
     AlarmNotification,
+    AlarmText,
     LanguageId,
     build_alarm_explore_request,
     build_alarm_subscription_request,
     build_delete_alarm_subscription_request,
+    parse_alarm_classes,
     parse_alarm_explore_response,
     parse_alarm_notification,
 )
@@ -172,6 +187,7 @@ from .protocol import (
     DataType,
     FunctionCode,
     Ids,
+    ServiceResult,
     check_session_role,
     remote_tsap_for_connection_type,
 )
@@ -1038,6 +1054,141 @@ class S7CommPlusAsyncClient(_ClientMethods):
         return parse_network_parameters(await self.explore(NETWORK_PARAMETERS_RID, [NETWORK_PARAMETERS_ATTRIBUTE]))
 
     @_retry_on_dropped_connection
+    async def get_languages(self) -> tuple[int, ...]:
+        """Read the languages of the texts in the PLC, as Windows LCIDs (see `LanguageId`), e.g. ``(1031, 1033)``.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.text_library` for the PLCs seen.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed.
+        """
+        return parse_languages(await self.explore(Ids.NATIVE_THE_TEXT_CONTAINER_RID, [Ids.TEXT_CONTAINER_LANGUAGES]))
+
+    @_retry_on_dropped_connection
+    async def get_text_lists(self, language_ids: Optional[Sequence[int]] = None) -> TextLists:
+        """Read the text lists of the TIA project and of the PLC's system diagnostics.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.text_library` for the PLCs seen.
+
+        Pass the result to `read_alarms` or `receive_alarm_notification` to have the lists filled in the alarm texts.
+        Sends one EXPLORE per language and two or three more. The lists change only with a download, so read them once.
+
+        Example::
+
+            lists = await client.get_text_lists()
+            print(lists.find(2, 4, 1033))  # "STOP": the text of value 4 in the list of CPU states
+            alarms = await client.read_alarms(text_lists=lists)
+
+        Args:
+            language_ids: The languages to read; None reads every language of the project. The texts of no language are
+                always read.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a language it does not have.
+            ValueError: If a reply is truncated or malformed.
+        """
+        languages = await self.get_languages() if language_ids is None else tuple(language_ids)
+        lists: list[TextList] = []
+        for language_id in dict.fromkeys((0, *languages)):
+            reply = await self._explore_if_found(
+                Ids.TEXT_LISTS_BASE_RID + language_id, [], language_ids is None or not language_id
+            )
+            if reply is not None:
+                lists.extend(parse_text_lists(reply, language_id))
+        reply = await self._explore_if_found(Ids.SYSTEM_DIAGNOSTICS_RID, [Ids.SYSTEM_DIAGNOSTICS_TEXT_LIST_NAMES])
+        names = {} if reply is None else parse_text_list_names(reply)
+        return TextLists(languages, tuple(lists), PRODIAG_TEXT_LISTS | names)
+
+    @_retry_on_dropped_connection
+    async def get_alarm_texts(self, language_ids: Optional[Sequence[int]] = None) -> dict[int, dict[int, AlarmText]]:
+        """Read the texts of every alarm the PLC can raise, whether it is active or not.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.text_library` for the PLCs seen.
+
+        The texts are templates, with tokens such as ``@1%d@`` where an active alarm has its values.
+
+        Args:
+            language_ids: The languages to read; None reads every language of the project.
+
+        Returns:
+            The texts of each alarm by language, by the alarm's `Alarm.cpu_alarm_id`.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue, e.g. for a language it does not have.
+            ValueError: If a reply is truncated or malformed.
+        """
+        alarms: dict[int, dict[int, AlarmText]] = {}
+        for language_id in (await self.get_languages()) if language_ids is None else language_ids:
+            reply = await self._explore_if_found(Ids.ALARM_TEXTS_BASE_RID + language_id, [], language_ids is None)
+            for cpu_alarm_id, text in () if reply is None else parse_alarm_texts(reply, language_id).items():
+                alarms.setdefault(cpu_alarm_id, {})[language_id] = text
+        return alarms
+
+    async def _explore_if_found(self, relation_id: int, attributes: Sequence[int], optional: bool = True) -> Optional[bytes]:
+        """An EXPLORE of an object; None when it is ``optional`` and the PLC does not have it."""
+        try:
+            return await self.explore(relation_id, attributes)
+        except S7ReturnValueError as error:
+            if optional and error.error_code == ServiceResult.OBJECT_NOT_FOUND:
+                return None
+            raise
+
+    @_retry_on_dropped_connection
+    async def get_alarm_classes(self) -> tuple[AlarmClass, ...]:
+        """Read the alarm classes the blocks of the program use, by id.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.alarm.parse_alarm_classes` for the
+           PLCs seen.
+
+        `AlarmHmiInfo.alarm_class` of an active alarm is the id of its class. The classes every TIA project has, 33
+        "Acknowledgement" and 34 "No Acknowledgement", are always in the result.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed.
+        """
+        return parse_alarm_classes(await self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, [Ids.BLOCK_ALARM_DESCRIPTION]))
+
+    @_retry_on_dropped_connection
+    async def get_communication_limits(self) -> CommunicationLimits:
+        """Read how many tags a request may hold, and how many subscriptions the CPU takes and has left.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.cpu_limits` for the PLCs seen.
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC refuses the read.
+            S7ProtocolError: If the reply is malformed.
+        """
+        connection = self._require_connected()
+        payload = limits_read_payload(connection.object_qualifier_version)
+        reply = await connection.send_request(FunctionCode.GET_MULTI_VARIABLES, payload)
+        return limits_from_values(variables_from_reply(reply, range(len(LIMIT_VARIABLES)), "Read of the communication limits"))
+
+    @_retry_on_dropped_connection
+    async def get_program_structure(self) -> ProgramStructure:
+        """Read the program's blocks, data types and tag tables with the folders they are in in TIA Portal.
+
+        .. warning:: This method is **experimental** and may change. See `s7commplus.program_structure` for the PLCs seen.
+
+        Example::
+
+            for block in (await client.get_program_structure()).blocks:
+                print("/".join(block.folder), block.name, block.language, block.modified)
+
+        Raises:
+            S7NotConnectedError: If the client is not connected (also a ``RuntimeError``).
+            S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed, or does not carry the structure.
+        """
+        return parse_program_structure(await self.explore(Ids.ES_INFO_RID, [Ids.CONSTANTS_GLOBAL_SYMBOLICS]))
+
+    @_retry_on_dropped_connection
     async def read_identification(self) -> PlcIdentification:
         """Read what the CPU reports about itself: serial number, full firmware version, plant designation and more.
 
@@ -1602,7 +1753,10 @@ class S7CommPlusAsyncClient(_ClientMethods):
         logger.info(f"Alarm subscription {subscription_id:#x} deleted")
 
     async def receive_alarm_notification(
-        self, language_ids: Optional[list[LanguageId | int]] = None, timeout: Optional[float] = None
+        self,
+        language_ids: Optional[list[LanguageId | int]] = None,
+        timeout: Optional[float] = None,
+        text_lists: Optional[TextLists] = None,
     ) -> AlarmNotification:
         """Wait for one alarm notification.
 
@@ -1611,6 +1765,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         timeout. Raises :class:`~s7commplus.error.S7TimeoutError` when it runs
         out; the session stays usable unless a frame was cut off part-way.
         Data notifications encountered first are routed to their bounded queues.
+        ``text_lists``, from `get_text_lists`, fills in the texts that name a text list.
         """
         _check_timeout("timeout", timeout)
         wait = self._connection._notification_wait(timeout)
@@ -1644,10 +1799,14 @@ class S7CommPlusAsyncClient(_ClientMethods):
                 continue
             if frame_subscription_id in self._retired_alarm_subscription_ids:
                 continue  # sent before the PLC deleted that alarm subscription
-            return parse_alarm_notification(frame, language_ids)
+            return parse_alarm_notification(frame, language_ids, text_lists)
 
-    async def read_alarms(self, language_ids: Optional[list[LanguageId | int]] = None) -> list[Alarm]:
+    async def read_alarms(
+        self, language_ids: Optional[list[LanguageId | int]] = None, text_lists: Optional[TextLists] = None
+    ) -> list[Alarm]:
         """Return a snapshot of the PLC's active alarms without consuming notifications.
+
+        ``text_lists``, from `get_text_lists`, fills in the texts that name a text list.
 
         Raises:
             S7ReturnValueError: If the PLC answers with a non-zero ReturnValue.
@@ -1656,7 +1815,7 @@ class S7CommPlusAsyncClient(_ClientMethods):
         response = await connection.send_request(
             FunctionCode.EXPLORE, build_alarm_explore_request(), integrity_tail=5, reassemble=True
         )
-        return parse_alarm_explore_response(response, language_ids)
+        return parse_alarm_explore_response(response, language_ids, text_lists)
 
     @_retry_on_dropped_connection
     async def read_symbolic(self, access_area: int, lids: list[int], symbol_crc: int = 0) -> bytes:

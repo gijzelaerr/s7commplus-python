@@ -43,6 +43,12 @@ READS = {
     "get_plc_time",
     "get_cycle_time",
     "get_memory_usage",
+    "get_languages",
+    "get_text_lists",
+    "get_alarm_texts",
+    "get_alarm_classes",
+    "get_communication_limits",
+    "get_program_structure",
     "take_snapshot",
 }
 WRITES = (

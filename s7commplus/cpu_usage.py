@@ -137,7 +137,7 @@ def variables_from_reply(reply: bytes, variables: Sequence[int], operation: Opti
             offset += consumed
             if flags != 0 or datatype not in _SIZES or len(raw) != _SIZES[DataType(datatype)]:
                 raise ValueError(f"variable {variables[item - 1]} has datatype 0x{datatype:02X} and flags 0x{flags:02X}")
-            values[variables[item - 1]] = int.from_bytes(raw, "big", signed=datatype == DataType.TIMESPAN)
+            values[variables[item - 1]] = int.from_bytes(raw, "big", signed=datatype in (DataType.DINT, DataType.TIMESPAN))
     except (ValueError, IndexError, struct.error) as error:
         raise S7ProtocolError(f"Malformed reply to a read of CPU variables: {error}") from error
     if not values and operation is not None:
@@ -145,7 +145,7 @@ def variables_from_reply(reply: bytes, variables: Sequence[int], operation: Opti
     return values
 
 
-_SIZES = {DataType.UDINT: 4, DataType.ULINT: 8, DataType.TIMESPAN: 8}
+_SIZES = {DataType.UDINT: 4, DataType.DINT: 4, DataType.ULINT: 8, DataType.TIMESPAN: 8}
 
 
 def cycle_time_from_values(values: Mapping[int, int]) -> CycleTime:
