@@ -852,8 +852,8 @@ class S7CommPlusAsyncClient(_ClientMethods):
                 ``unknown`` and ``not_sent`` then name the items that may or may
                 not have been written and the ones never sent. A failure of the
                 first request propagates unchanged, as for a single request.
-            ValueError: An item is too large for one request on its own;
-                nothing is sent.
+            ValueError: An item is too large for one request on its own, or a data
+                block number is not 1 to 65535; nothing is sent.
         """
 
         connection = self._require_connected()

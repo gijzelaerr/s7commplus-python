@@ -713,3 +713,31 @@ async def test_async_create_subscriptions_requires_a_connection() -> None:
 
     with pytest.raises(RuntimeError, match="Not connected"):
         await client.create_subscriptions(["8A0E0007.1"])
+
+
+# --- Data block numbers ---------------------------------------------------------------------
+
+
+@kinds
+@pytest.mark.parametrize("number", [-1, 0, 65536, 65537])
+async def test_a_data_block_number_out_of_range_is_refused_before_anything_is_sent(kind: str, number: int) -> None:
+    """65537 used to be cut to 16 bits, so that a write to it went to DB1."""
+    client = _Client(kind, None)
+    good = [(1, 0, b"\x00", DataType.BLOB)] * 4
+    for method, args in (
+        ("db_read", (number, 0, 1)),
+        ("db_read_multi", ([(1, 0, 1)] * 4 + [(number, 0, 1)],)),
+        ("db_write", (number, 0, b"\x00")),
+        ("db_write_multi", (good + [(number, 0, b"\x00", DataType.BLOB)],)),
+    ):
+        with pytest.raises(ValueError, match=f"Data block number {number} is not 1 to 65535"):
+            await client.call(method, *args)
+    client.send.assert_not_called()
+
+
+@kinds
+async def test_the_highest_data_block_number_is_sent_as_it_is(kind: str) -> None:
+    client = _Client(kind, None)
+    await client.call("db_write", 65535, 0, b"\x00")
+    await client.call("db_read", 65535, 0, 1)
+    assert [decode_uint32_vlq(call.args[1], 7)[0] for call in client.send.call_args_list] == [0x8A0EFFFF] * 2
