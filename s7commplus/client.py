@@ -1372,6 +1372,9 @@ class S7CommPlusClient(_ClientMethods):
 
         Returns:
             Raw bytes read from the data block
+
+        Raises:
+            ValueError: The data block number is not 1 to 65535; nothing is sent.
         """
         connection = self._require_connected()
 
@@ -1392,6 +1395,9 @@ class S7CommPlusClient(_ClientMethods):
             start: Start byte offset
             data: Bytes to write
             datatype: S7CommPlus PValue datatype for ``data``. Defaults to BLOB.
+
+        Raises:
+            ValueError: The data block number is not 1 to 65535; nothing is sent.
         """
         self.db_write_multi([(db_number, start, data, datatype)])
 
@@ -1416,8 +1422,8 @@ class S7CommPlusClient(_ClientMethods):
                 ``unknown`` and ``not_sent`` then name the items that may or may
                 not have been written and the ones never sent. A failure of the
                 first request propagates unchanged, as for a single request.
-            ValueError: An item is too large for one request on its own;
-                nothing is sent.
+            ValueError: An item is too large for one request on its own, or a data
+                block number is not 1 to 65535; nothing is sent.
         """
         connection = self._require_connected()
 
@@ -3495,6 +3501,18 @@ _BLOCK_WATCH_QUEUE_SIZE = 10
 _SCALAR_RESPONSE_SUFFIX = bytes.fromhex("000400000000")
 
 
+def _db_access_area(db_number: int) -> int:
+    """The access area of a data block.
+
+    Raises:
+        ValueError: If the number is not 1 to 65535. The area holds 16 bits of it, so a
+            higher number would name another data block: 65537 is DB1.
+    """
+    if not 0 < db_number <= 0xFFFF:
+        raise ValueError(f"Data block number {db_number} is not 1 to 65535")
+    return Ids.DB_ACCESS_AREA_BASE + db_number
+
+
 def _build_read_payload(items: list[tuple[int, int, int]], protocol_version: int = ProtocolVersion.V2) -> bytes:
     """Build a GetMultiVariables request payload.
 
@@ -3507,7 +3525,7 @@ def _build_read_payload(items: list[tuple[int, int, int]], protocol_version: int
     addresses: list[bytes] = []
     total_field_count = 0
     for db_number, start, size in items:
-        access_area = Ids.DB_ACCESS_AREA_BASE + (db_number & 0xFFFF)
+        access_area = _db_access_area(db_number)
         addr_bytes, field_count = encode_item_address(
             access_area=access_area,
             access_sub_area=Ids.DB_VALUE_ACTUAL,
@@ -3627,7 +3645,7 @@ def _build_write_payload(items: list[DBWriteItem], protocol_version: int = Proto
     total_field_count = 0
     normalized = [_normalize_write_item(item) for item in items]
     for db_number, start, data, _ in normalized:
-        access_area = Ids.DB_ACCESS_AREA_BASE + (db_number & 0xFFFF)
+        access_area = _db_access_area(db_number)
         addr_bytes, field_count = encode_item_address(
             access_area=access_area,
             access_sub_area=Ids.DB_VALUE_ACTUAL,
