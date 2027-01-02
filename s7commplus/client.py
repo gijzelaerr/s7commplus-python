@@ -3238,7 +3238,13 @@ class S7CommPlusClient(_ClientMethods):
             watch_id, reference = self._create_job_objects(payload, 2, "Subscription to the block watch")[:2]
             created.insert(0, watch_id)
             self._subscriptions.register(
-                watch_id, (), change_counter=1, credit_limit=-1, credit_step=0, queue_size=_BLOCK_WATCH_QUEUE_SIZE
+                watch_id,
+                (),
+                change_counter=1,
+                credit_limit=-1,
+                credit_step=0,
+                queue_size=_BLOCK_WATCH_QUEUE_SIZE,
+                restorable=False,
             )
             self._set_job_variable(
                 job, Ids.TIS_JOB_ENABLED_CONFIGURED, bytes([0x00, DataType.BOOL, 1]), "Start of the block watch"
