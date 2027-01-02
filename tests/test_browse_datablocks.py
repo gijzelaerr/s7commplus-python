@@ -56,6 +56,7 @@ async def _browse(
     try:
         connection = client._connection
         send = connection.send_request
+        client.max_parallel = 1  # so that every request passes through send_request
 
         def recorded(function_code: int, payload: bytes = b"", **options: Any) -> Any:
             sent.append((function_code, struct.unpack_from(">I", payload)[0]))

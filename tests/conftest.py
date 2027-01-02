@@ -301,3 +301,12 @@ def every_built_tree_resolves_by_name(monkeypatch: pytest.MonkeyPatch) -> Iterat
         fresh = [dataclasses.replace(root, children=[]) for root in roots]  # build_tree() appends to children
         build_tree(fresh, type_objects)
         assert_tree_matches_flat_list(fresh, type_objects)
+
+
+def answer_batches_one_by_one(connection: Any) -> None:
+    """Make a mocked sync connection answer ``send_requests`` with one ``send_request`` per payload."""
+
+    def send_requests(function_code: int, payloads: list[bytes], parallel: int) -> list[bytes]:
+        return [connection.send_request(function_code, payload) for payload in payloads]
+
+    connection.send_requests.side_effect = send_requests

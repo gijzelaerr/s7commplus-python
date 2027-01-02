@@ -23,6 +23,7 @@ from s7commplus.protocol import DataType, ProtocolVersion
 from s7commplus.typeinfo import Softdatatype as T
 from s7commplus.typeinfo import datatype_size, is_softdatatype_supported
 from s7commplus.vlq import decode_uint32_vlq, encode_uint32_vlq, encode_uint64_vlq
+from tests.conftest import answer_batches_one_by_one
 
 UTC_PLUS_2 = dt.timezone(dt.timedelta(hours=2))
 
@@ -642,6 +643,7 @@ async def test_values_of_a_large_array_are_split_like_any_batch(asynchronous: bo
         async_client._connection.send_request = send = AsyncMock(side_effect=answers)  # type: ignore[method-assign]
         async_client._symbol_catalog = SymbolCatalog.from_browse(browse)
         async_client.max_items_per_request = 2
+        async_client.max_parallel = 1
         assert await async_client.read_value("T.a") == [1, 2, 3, 4, 5]
         await async_client.write_value("T.a", [5, 4, 3, 2, 1])
     else:
@@ -649,6 +651,7 @@ async def test_values_of_a_large_array_are_split_like_any_batch(asynchronous: bo
         client._connection = MagicMock(object_qualifier_version=0, _with_integrity_id=True, _session_key=None)
         send = client._connection.send_request
         send.side_effect = answers
+        answer_batches_one_by_one(client._connection)
         client._symbol_catalog = SymbolCatalog.from_browse(browse)
         client.max_items_per_request = 2
         assert client.read_value("T.a") == [1, 2, 3, 4, 5]
